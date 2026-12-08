@@ -44,4 +44,5 @@ data class BotProfileEntity(
     val isDefault: Boolean,
     val canonicalSessionId: String?,
     val lastActiveMillis: Long,
+    val faceIndex: Int = 0,
 )

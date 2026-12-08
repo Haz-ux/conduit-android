@@ -169,6 +169,7 @@ data class BotProfileDto(
     @SerialName("has_avatar") val hasAvatar: Boolean = false,
     @SerialName("canonical_session") val canonicalSession: BotCanonicalSessionDto? = null,
     @SerialName("last_session") val lastSession: BotCanonicalSessionDto? = null,
+    @SerialName("ui_meta") val uiMeta: JsonObject? = null,
 )
 
 @Serializable

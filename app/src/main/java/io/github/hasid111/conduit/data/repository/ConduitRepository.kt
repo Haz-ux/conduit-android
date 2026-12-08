@@ -500,18 +500,25 @@ class ConduitRepository(
             ConduitJson.decodeFromJsonElement<ProfilesListResult>(result)
         }.getOrNull() ?: return
 
-        val entities = parsed.profiles.map { dto ->
+        val entities = parsed.profiles.mapIndexed { idx, dto ->
             val session = dto.canonicalSession ?: dto.lastSession
             val rawTs = session?.lastActive ?: 0.0
             val tsMillis = if (rawTs > 1_000_000_000_000.0) rawTs.toLong() else (rawTs * 1000.0).toLong()
+            val botsMeta = dto.uiMeta?.get("hermes-bots") as? JsonObject
+            val metaFace = (botsMeta?.get("face") as? JsonPrimitive)?.intOrNull
+                ?: if (dto.isDefault) 0 else idx % 12
+            val metaTitle = botsMeta?.get("title").asStringOrNull()
             BotProfileEntity(
                 name = dto.name,
-                displayName = dto.displayName?.takeIf { it.isNotBlank() } ?: dto.name,
+                displayName = metaTitle?.takeIf { it.isNotBlank() }
+                    ?: dto.displayName?.takeIf { it.isNotBlank() }
+                    ?: dto.name,
                 description = dto.description.orEmpty(),
                 model = dto.model,
                 isDefault = dto.isDefault,
                 canonicalSessionId = dto.canonicalSession?.resolvedId ?: dto.canonicalSession?.id,
                 lastActiveMillis = tsMillis,
+                faceIndex = metaFace,
             )
         }
         dao.clearBots()
@@ -524,6 +531,7 @@ class ConduitRepository(
         description: String,
         model: String? = null,
         provider: String? = null,
+        faceIndex: Int = 0,
         avatarDataUrl: String? = null,
     ) = withContext(Dispatchers.IO) {
         val cleanSlug = slugName.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-")
@@ -552,24 +560,29 @@ class ConduitRepository(
             missingBotAvatars.remove(cleanSlug)
         }
 
-        if (displayName.isNotBlank() && displayName.trim() != cleanSlug) {
-            runCatching {
-                gatewayClient.rpc(
-                    "profiles.configure",
-                    buildJsonObject {
-                        put("name", cleanSlug)
-                        put(
-                            "ui_meta",
-                            buildJsonObject {
-                                put(
-                                    "hermes-bots",
-                                    buildJsonObject { put("title", displayName.trim()) },
-                                )
-                            },
-                        )
-                    },
-                )
-            }
+        val faceHex = io.github.hasid111.conduit.ui.components.StarterFaces.hexString(
+            io.github.hasid111.conduit.ui.components.StarterFaces.at(faceIndex)
+        )
+        runCatching {
+            gatewayClient.rpc(
+                "profiles.configure",
+                buildJsonObject {
+                    put("name", cleanSlug)
+                    put(
+                        "ui_meta",
+                        buildJsonObject {
+                            put(
+                                "hermes-bots",
+                                buildJsonObject {
+                                    if (displayName.isNotBlank()) put("title", displayName.trim())
+                                    put("face", faceIndex)
+                                    put("color", faceHex)
+                                },
+                            )
+                        },
+                    )
+                },
+            )
         }
         refreshBots()
     }
@@ -580,6 +593,7 @@ class ConduitRepository(
         description: String,
         model: String? = null,
         provider: String? = null,
+        faceIndex: Int? = null,
         avatarDataUrl: String? = null,
         removeAvatar: Boolean = false,
     ) = withContext(Dispatchers.IO) {
@@ -613,17 +627,24 @@ class ConduitRepository(
             put("description", description.trim())
             if (!model.isNullOrBlank()) put("model", model)
             if (!provider.isNullOrBlank()) put("provider", provider)
-            if (displayName.isNotBlank()) {
-                put(
-                    "ui_meta",
-                    buildJsonObject {
-                        put(
-                            "hermes-bots",
-                            buildJsonObject { put("title", displayName.trim()) },
-                        )
-                    },
-                )
-            }
+            put(
+                "ui_meta",
+                buildJsonObject {
+                    put(
+                        "hermes-bots",
+                        buildJsonObject {
+                            if (displayName.isNotBlank()) put("title", displayName.trim())
+                            if (faceIndex != null) {
+                                val faceHex = io.github.hasid111.conduit.ui.components.StarterFaces.hexString(
+                                    io.github.hasid111.conduit.ui.components.StarterFaces.at(faceIndex)
+                                )
+                                put("face", faceIndex)
+                                put("color", faceHex)
+                            }
+                        },
+                    )
+                },
+            )
         }
         gatewayClient.rpc("profiles.configure", configParams)
         refreshBots()

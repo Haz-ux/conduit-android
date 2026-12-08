@@ -11,7 +11,7 @@ import androidx.room.RoomDatabase
         ChatMessageEntity::class,
         BotProfileEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class ConduitDatabase : RoomDatabase() {

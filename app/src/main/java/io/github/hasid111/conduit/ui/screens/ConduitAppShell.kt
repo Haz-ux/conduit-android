@@ -243,7 +243,7 @@ fun ConduitAppShell(
                                         )
                                     }
                                 },
-                                onCreateBot = { slug, displayName, desc, model, provider, avatarDataUrl ->
+                                onCreateBot = { slug, displayName, desc, model, provider, faceIndex, avatarDataUrl ->
                                     scope.launch {
                                         runCatching {
                                             repository.createBot(
@@ -252,6 +252,7 @@ fun ConduitAppShell(
                                                 description = desc,
                                                 model = model,
                                                 provider = provider,
+                                                faceIndex = faceIndex,
                                                 avatarDataUrl = avatarDataUrl,
                                             )
                                         }.onFailure { err ->
@@ -259,7 +260,7 @@ fun ConduitAppShell(
                                         }
                                     }
                                 },
-                                onUpdateBot = { botName, displayName, desc, model, provider, avatarDataUrl, removeAvatar ->
+                                onUpdateBot = { botName, displayName, desc, model, provider, faceIndex, avatarDataUrl, removeAvatar ->
                                     scope.launch {
                                         runCatching {
                                             repository.updateBot(
@@ -268,6 +269,7 @@ fun ConduitAppShell(
                                                 description = desc,
                                                 model = model,
                                                 provider = provider,
+                                                faceIndex = faceIndex,
                                                 avatarDataUrl = avatarDataUrl,
                                                 removeAvatar = removeAvatar,
                                             )

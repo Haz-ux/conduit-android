@@ -11,6 +11,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,6 +69,8 @@ import io.github.hasid111.conduit.data.network.AttachmentHelper
 import io.github.hasid111.conduit.data.network.GroupRoomDto
 import io.github.hasid111.conduit.data.network.ModelProviderDto
 import io.github.hasid111.conduit.ui.components.BotSquircleAvatar
+import io.github.hasid111.conduit.ui.components.StarterFaceCanvas
+import io.github.hasid111.conduit.ui.components.StarterFaces
 import io.github.hasid111.conduit.ui.theme.ConduitRadii
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
 import kotlinx.coroutines.launch
@@ -80,8 +84,8 @@ fun BotsPane(
     modelProviders: List<ModelProviderDto>,
     loadAvatarBytes: suspend (String) -> ByteArray?,
     onSelectBot: (BotProfileEntity) -> Unit,
-    onCreateBot: (slug: String, displayName: String, description: String, model: String?, provider: String?, avatarDataUrl: String?) -> Unit,
-    onUpdateBot: (botName: String, displayName: String, description: String, model: String?, provider: String?, avatarDataUrl: String?, removeAvatar: Boolean) -> Unit,
+    onCreateBot: (slug: String, displayName: String, description: String, model: String?, provider: String?, faceIndex: Int, avatarDataUrl: String?) -> Unit,
+    onUpdateBot: (botName: String, displayName: String, description: String, model: String?, provider: String?, faceIndex: Int, avatarDataUrl: String?, removeAvatar: Boolean) -> Unit,
     onDuplicateBot: (BotProfileEntity) -> Unit,
     onDeleteBot: (BotProfileEntity) -> Unit,
     onSelectGroupRoom: (GroupRoomDto) -> Unit,
@@ -203,6 +207,7 @@ fun BotsPane(
                                 size = 54.dp,
                                 isHighlighted = bot.isDefault,
                                 profileKey = bot.name,
+                                faceIndex = bot.faceIndex,
                                 loadAvatarBytes = loadAvatarBytes,
                             )
                             Text(
@@ -357,8 +362,8 @@ fun BotsPane(
             existingBot = null,
             modelProviders = modelProviders,
             onDismiss = { showCreateBotDialog = false },
-            onSave = { slug, displayName, desc, model, provider, avatarDataUrl, _ ->
-                onCreateBot(slug, displayName, desc, model, provider, avatarDataUrl)
+            onSave = { slug, displayName, desc, model, provider, faceIndex, avatarDataUrl, _ ->
+                onCreateBot(slug, displayName, desc, model, provider, faceIndex, avatarDataUrl)
                 showCreateBotDialog = false
             },
         )
@@ -369,8 +374,8 @@ fun BotsPane(
             existingBot = bot,
             modelProviders = modelProviders,
             onDismiss = { editingBot = null },
-            onSave = { _, displayName, desc, model, provider, avatarDataUrl, removeAvatar ->
-                onUpdateBot(bot.name, displayName, desc, model, provider, avatarDataUrl, removeAvatar)
+            onSave = { _, displayName, desc, model, provider, faceIndex, avatarDataUrl, removeAvatar ->
+                onUpdateBot(bot.name, displayName, desc, model, provider, faceIndex, avatarDataUrl, removeAvatar)
                 editingBot = null
             },
         )
@@ -468,6 +473,7 @@ fun BotsPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BotEditorDialog(
     existingBot: BotProfileEntity?,
@@ -479,6 +485,7 @@ private fun BotEditorDialog(
         description: String,
         model: String?,
         provider: String?,
+        faceIndex: Int,
         avatarDataUrl: String?,
         removeAvatar: Boolean,
     ) -> Unit,
@@ -492,6 +499,7 @@ private fun BotEditorDialog(
     var description by remember { mutableStateOf(existingBot?.description.orEmpty()) }
     var selectedModel by remember { mutableStateOf(existingBot?.model) }
     var selectedProvider by remember { mutableStateOf<String?>(null) }
+    var selectedFace by remember { mutableStateOf(existingBot?.faceIndex ?: 0) }
     var avatarDataUrl by remember { mutableStateOf<String?>(null) }
     var removeAvatar by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
@@ -518,27 +526,65 @@ private fun BotEditorDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        shape = RoundedCornerShape(999.dp),
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(2.dp, palette.accent, RoundedCornerShape(16.dp)),
                     ) {
-                        Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(if (avatarDataUrl != null) "Avatar Ready" else "Pick Avatar")
+                        StarterFaceCanvas(faceIndex = selectedFace)
                     }
-                    if (existingBot != null && avatarDataUrl == null) {
-                        TextButton(onClick = { removeAvatar = true }) {
-                            Text(if (removeAvatar) "Will Remove" else "Remove Photo", color = palette.textTertiary)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(if (avatarDataUrl != null) "Custom Photo Ready" else "Upload Photo")
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Or pick a premade Conduit bot icon:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary,
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StarterFaces.ALL.indices.forEach { index ->
+                        val isSelected = avatarDataUrl == null && selectedFace == index
+                        val tileShape = RoundedCornerShape(12.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(tileShape)
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) palette.accent else palette.lineStrong,
+                                    shape = tileShape,
+                                )
+                                .clickable {
+                                    selectedFace = index
+                                    avatarDataUrl = null
+                                    removeAvatar = true
+                                },
+                        ) {
+                            StarterFaceCanvas(faceIndex = index)
                         }
                     }
                 }
@@ -633,6 +679,7 @@ private fun BotEditorDialog(
                         description.trim(),
                         selectedModel,
                         selectedProvider,
+                        selectedFace,
                         avatarDataUrl,
                         removeAvatar,
                     )

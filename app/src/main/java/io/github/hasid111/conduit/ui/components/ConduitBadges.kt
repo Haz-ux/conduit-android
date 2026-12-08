@@ -52,18 +52,14 @@ fun BotSquircleAvatar(
     size: Dp = 44.dp,
     isHighlighted: Boolean = false,
     profileKey: String? = null,
+    faceIndex: Int? = null,
     loadAvatarBytes: (suspend (String) -> ByteArray?)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
     val corner = size * ConduitRadii.BotSquircleFraction
-    val swatch = if (name.equals("default", ignoreCase = true) || name.equals("hermes", ignoreCase = true)) {
-        palette.defaultBotViolet
-    } else {
-        BOT_HUE_SWATCHES[abs(name.hashCode()) % BOT_HUE_SWATCHES.size]
-    }
-    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "H"
-    var avatarBitmap by remember(profileKey) { mutableStateOf<ImageBitmap?>(null) }
+    val resolvedFaceIndex = faceIndex ?: StarterFaces.fallbackIndexForName(profileKey ?: name)
+    var avatarBitmap by remember(profileKey, faceIndex) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(profileKey, loadAvatarBytes) {
         val key = profileKey ?: return@LaunchedEffect
@@ -78,10 +74,9 @@ fun BotSquircleAvatar(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(corner))
-            .background(swatch.copy(alpha = 0.22f))
             .border(
                 width = if (isHighlighted) 2.dp else 1.dp,
-                color = if (isHighlighted) palette.accent else swatch.copy(alpha = 0.45f),
+                color = if (isHighlighted) palette.accent else palette.lineStrong,
                 shape = RoundedCornerShape(corner),
             ),
         contentAlignment = Alignment.Center,
@@ -95,13 +90,9 @@ fun BotSquircleAvatar(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            Text(
-                text = initial,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = (size.value * 0.42f).sp,
-                    fontWeight = FontWeight.Bold,
-                ),
-                color = swatch,
+            StarterFaceCanvas(
+                faceIndex = resolvedFaceIndex,
+                modifier = Modifier.fillMaxSize(),
             )
         }
     }
