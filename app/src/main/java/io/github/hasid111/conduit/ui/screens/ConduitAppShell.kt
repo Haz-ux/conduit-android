@@ -136,6 +136,7 @@ fun ConduitAppShell(
                                 archivedSessions = archivedSessions,
                                 selectedSessionId = selectedSessionId,
                                 connectionState = connectionState,
+                                onSearchServer = { q -> repository.searchSessions(q) },
                                 onSelectSession = { session ->
                                     activeTitle = session.title
                                     activeProfile = session.profile
@@ -143,6 +144,16 @@ fun ConduitAppShell(
                                         listDetailNavigator.navigateTo(
                                             ListDetailPaneScaffoldRole.Detail,
                                             session.id,
+                                        )
+                                    }
+                                },
+                                onSelectSearchResult = { result ->
+                                    activeTitle = result.title?.takeIf { it.isNotBlank() } ?: "Chat"
+                                    activeProfile = result.profile
+                                    scope.launch {
+                                        listDetailNavigator.navigateTo(
+                                            ListDetailPaneScaffoldRole.Detail,
+                                            result.resolvedId,
                                         )
                                     }
                                 },
@@ -158,6 +169,38 @@ fun ConduitAppShell(
                                 },
                                 onRefreshArchived = {
                                     scope.launch { runCatching { repository.refreshSessions(archived = true) } }
+                                },
+                                onTogglePin = { session ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.togglePinSession(session.id, !session.pinned, session.profile)
+                                        }
+                                    }
+                                },
+                                onRenameSession = { session, newTitle ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.renameSession(session.id, newTitle, session.profile)
+                                            if (selectedSessionId == session.id) activeTitle = newTitle
+                                        }
+                                    }
+                                },
+                                onToggleArchive = { session ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.setSessionArchived(session.id, !session.archived, session.profile)
+                                        }
+                                    }
+                                },
+                                onDeleteSession = { session ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.deleteSession(session.id, session.profile)
+                                            if (selectedSessionId == session.id && listDetailNavigator.canNavigateBack()) {
+                                                listDetailNavigator.navigateBack()
+                                            }
+                                        }
+                                    }
                                 },
                             )
 
@@ -227,11 +270,12 @@ fun ConduitAppShell(
                                 streamingTurn = streamingTurn?.takeIf { it.sessionId == resolvedSessionId },
                                 errorBanner = chatError,
                                 showBackButton = listDetailNavigator.canNavigateBack(),
+                                loadImageBytes = { path -> repository.loadHostImageBytes(path, profile = activeProfile) },
                                 onBack = {
                                     scope.launch { listDetailNavigator.navigateBack() }
                                 },
                                 onDismissError = { chatError = null },
-                                onSendMessage = { text ->
+                                onSendMessage = { text, attachments ->
                                     scope.launch {
                                         chatError = null
                                         try {
@@ -239,6 +283,7 @@ fun ConduitAppShell(
                                                 sessionId = resolvedSessionId,
                                                 text = text,
                                                 profile = activeProfile,
+                                                attachments = attachments,
                                             )
                                             if (resolvedSessionId == null && createdId.isNotBlank()) {
                                                 listDetailNavigator.navigateTo(

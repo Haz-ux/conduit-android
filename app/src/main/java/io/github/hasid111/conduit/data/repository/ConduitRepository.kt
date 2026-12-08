@@ -14,9 +14,14 @@ import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.HermesConnectionConfig
 import io.github.hasid111.conduit.data.network.HermesGatewayClient
 import io.github.hasid111.conduit.data.network.HermesProbeResult
+import io.github.hasid111.conduit.data.network.MutationSnapshotDto
 import io.github.hasid111.conduit.data.network.NeedsYouKind
 import io.github.hasid111.conduit.data.network.PendingNeedsYouItem
+import io.github.hasid111.conduit.data.network.PreparedAttachmentUpload
 import io.github.hasid111.conduit.data.network.ProfilesListResult
+import io.github.hasid111.conduit.data.network.ReadDataUrlResponse
+import io.github.hasid111.conduit.data.network.SearchResultDto
+import io.github.hasid111.conduit.data.network.SearchResultsResponse
 import io.github.hasid111.conduit.data.network.SessionsListResponse
 import io.github.hasid111.conduit.ui.theme.ConduitAccentPreset
 import io.github.hasid111.conduit.ui.theme.ThemeMode
@@ -35,6 +40,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -42,8 +48,12 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import android.util.Base64
+import android.util.LruCache
 
 data class StreamingTurnState(
     val sessionId: String,
@@ -70,6 +80,14 @@ class ConduitRepository(
     // Maps stored DB session IDs <-> live gateway session IDs returned by session.create / session.resume
     private val storedToLiveId = ConcurrentHashMap<String, String>()
     private val liveToStoredId = ConcurrentHashMap<String, String>()
+
+    // LRU cache for decoded host images loaded via /api/fs/read-data-url (16 MB budget)
+    private val imageCache = object : LruCache<String, ByteArray>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size
+    }
+
+    @Volatile
+    private var serverSearchSupported: Boolean = true
 
     val preferences: Flow<ConduitPreferences> = credentialStore.preferences
     val connectionState: StateFlow<GatewayConnectionState> = gatewayClient.connectionState
@@ -268,6 +286,7 @@ class ConduitRepository(
         sessionId: String?,
         text: String,
         profile: String? = null,
+        attachments: List<PreparedAttachmentUpload> = emptyList(),
     ): String = withContext(Dispatchers.IO) {
         val (storedId, liveId) = if (sessionId == null) {
             createNewSession(profile = profile)
@@ -281,6 +300,61 @@ class ConduitRepository(
             }
         }
 
+        val isCanonical = gatewayClient.sessionAuthority.value
+        val attachedImageRefs = mutableListOf<Pair<String, String>>() // path to mime
+        val attachedFileRefs = mutableListOf<String>()
+
+        for (item in attachments) {
+            val uploadTimeoutMs = maxOf(120_000L, (item.base64Content.length / 64L) + 15_000L)
+            var uploadedAsImage = false
+            if (item.isImage) {
+                val imgParams = buildJsonObject {
+                    put("session_id", liveId)
+                    put("content_base64", item.base64Content)
+                    put("filename", item.displayName)
+                    if (!profile.isNullOrBlank()) put("profile", profile)
+                }
+                val imgRes = runCatching {
+                    gatewayClient.rpc("image.attach_bytes", imgParams, timeoutMillis = uploadTimeoutMs)
+                }
+                val obj = imgRes.getOrNull() as? JsonObject
+                val path = obj?.get("path").asStringOrNull()
+                if (path != null) {
+                    val mime = obj["mime"].asStringOrNull() ?: item.mimeType
+                    attachedImageRefs += (path to mime)
+                    uploadedAsImage = true
+                }
+            }
+            if (!uploadedAsImage) {
+                val fileParams = buildJsonObject {
+                    put("session_id", liveId)
+                    put("data_url", "data:${item.mimeType};base64,${item.base64Content}")
+                    put("name", item.displayName)
+                    put("path", "")
+                    if (!profile.isNullOrBlank()) put("profile", profile)
+                }
+                val fileRes = gatewayClient.rpc("file.attach", fileParams, timeoutMillis = uploadTimeoutMs) as? JsonObject
+                val refText = fileRes?.get("ref_text").asStringOrNull()
+                    ?: fileRes?.get("path").asStringOrNull()?.let { "@file:$it" }
+                if (!refText.isNullOrBlank()) {
+                    attachedFileRefs += refText
+                }
+            }
+        }
+
+        val composedText = buildString {
+            if (attachedFileRefs.isNotEmpty()) {
+                append(attachedFileRefs.joinToString("\n"))
+                if (text.isNotBlank()) append("\n\n")
+            }
+            append(text)
+        }
+
+        val optimisticDisplay = buildString {
+            attachedImageRefs.forEach { (path, _) -> append("@image:$path\n") }
+            append(composedText)
+        }.trim()
+
         // Optimistically insert user message into Room cache under storedId
         dao.upsertMessages(
             listOf(
@@ -288,27 +362,110 @@ class ConduitRepository(
                     id = "local-${UUID.randomUUID()}",
                     sessionId = storedId,
                     role = "user",
-                    content = text,
+                    content = optimisticDisplay.ifBlank { text },
                     timestampMillis = System.currentTimeMillis(),
                     sortOrder = Int.MAX_VALUE / 2,
                 )
             )
         )
 
-        val isCanonical = gatewayClient.sessionAuthority.value
         val params = buildJsonObject {
             put("session_id", liveId)
-            put("text", text)
+            put("text", composedText)
             if (!profile.isNullOrBlank()) put("profile", profile)
-            if (isCanonical) put("submission_id", UUID.randomUUID().toString())
+            if (isCanonical) {
+                put("submission_id", UUID.randomUUID().toString())
+                if (attachedImageRefs.isNotEmpty()) {
+                    put(
+                        "attachments",
+                        buildJsonArray {
+                            attachedImageRefs.forEach { (path, mime) ->
+                                add(
+                                    buildJsonObject {
+                                        put("path", path)
+                                        put("mime", mime)
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+            }
         }
-        gatewayClient.rpc("prompt.submit", params)
+
+        try {
+            gatewayClient.rpc("prompt.submit", params)
+        } catch (t: Throwable) {
+            if (!isCanonical && attachedImageRefs.isNotEmpty()) {
+                attachedImageRefs.forEach { (path, _) ->
+                    runCatching {
+                        gatewayClient.rpc(
+                            "image.detach",
+                            buildJsonObject {
+                                put("session_id", liveId)
+                                put("path", path)
+                                if (!profile.isNullOrBlank()) put("profile", profile)
+                            },
+                            timeoutMillis = 10_000L,
+                        )
+                    }
+                }
+            }
+            throw t
+        }
+
         _streamingTurn.value = StreamingTurnState(
             sessionId = storedId,
             isRunning = true,
             executionGeneration = _streamingTurn.value?.executionGeneration,
         )
         storedId
+    }
+
+    suspend fun loadHostImageBytes(path: String, profile: String? = null): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val cacheKey = "${profile.orEmpty()}::$path"
+            imageCache.get(cacheKey)?.let { return@withContext it }
+
+            val baseUrl = activeBaseUrl ?: return@withContext null
+            val encodedPath = URLEncoder.encode(path, StandardCharsets.UTF_8.name())
+            val profileParam = if (!profile.isNullOrBlank()) {
+                "&profile=${URLEncoder.encode(profile, StandardCharsets.UTF_8.name())}"
+            } else {
+                ""
+            }
+            val raw = runCatching {
+                authClient.getString(baseUrl, "/api/fs/read-data-url?path=$encodedPath$profileParam")
+            }.getOrNull() ?: return@withContext null
+
+            val dataUrl = runCatching {
+                ConduitJson.decodeFromString<ReadDataUrlResponse>(raw).dataUrl
+            }.getOrNull() ?: return@withContext null
+
+            val base64Part = dataUrl.substringAfter("base64,", "")
+            if (base64Part.isBlank()) return@withContext null
+
+            runCatching {
+                val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+                if (bytes.isNotEmpty()) imageCache.put(cacheKey, bytes)
+                bytes
+            }.getOrNull()
+        }
+
+    suspend fun searchSessions(query: String): List<SearchResultDto> = withContext(Dispatchers.IO) {
+        val baseUrl = activeBaseUrl ?: return@withContext emptyList()
+        if (!serverSearchSupported || query.trim().length < 2) return@withContext emptyList()
+        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+        val path = "/api/sessions/search?q=$encoded&limit=60&exclude_sources=kanban,oneshot,tool"
+        runCatching {
+            val raw = authClient.getString(baseUrl, path)
+            ConduitJson.decodeFromString<SearchResultsResponse>(raw).results
+        }.onFailure { err ->
+            val msg = err.message.orEmpty()
+            if (msg.contains("HTTP 404") || msg.contains("HTTP 405") || msg.contains("HTTP 410")) {
+                serverSearchSupported = false
+            }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun stopStreaming(sessionId: String, profile: String? = null) {
@@ -371,14 +528,91 @@ class ConduitRepository(
         _pendingNeedsYou.update { list -> list.filterNot { it.id == item.id } }
     }
 
-    suspend fun setSessionArchived(sessionId: String, archived: Boolean) {
-        val baseUrl = activeBaseUrl ?: return
-        val body = buildJsonObject { put("archived", archived) }.toString()
-        runCatching {
-            authClient.patchJson(baseUrl, "/api/sessions/$sessionId", body)
+    suspend fun setSessionArchived(sessionId: String, archived: Boolean, profile: String? = null) =
+        withContext(Dispatchers.IO) {
+            patchSessionWithSnapshot(sessionId, profile) { put("archived", archived) }
+            refreshSessions(archived = false)
+            refreshSessions(archived = true)
         }
-        refreshSessions(archived = false)
-        refreshSessions(archived = true)
+
+    suspend fun togglePinSession(sessionId: String, pinned: Boolean, profile: String? = null) =
+        withContext(Dispatchers.IO) {
+            patchSessionWithSnapshot(sessionId, profile) { put("pinned", pinned) }
+            refreshSessions(archived = false)
+        }
+
+    suspend fun renameSession(sessionId: String, newTitle: String, profile: String? = null) =
+        withContext(Dispatchers.IO) {
+            patchSessionWithSnapshot(sessionId, profile) { put("title", newTitle.trim()) }
+            refreshSessions(archived = false)
+            refreshSessions(archived = true)
+        }
+
+    suspend fun deleteSession(sessionId: String, profile: String? = null) =
+        withContext(Dispatchers.IO) {
+            val baseUrl = activeBaseUrl ?: return@withContext
+            val snap = fetchMutationSnapshot(baseUrl, sessionId, profile)
+            val queryParts = mutableListOf<String>()
+            if (!profile.isNullOrBlank()) {
+                queryParts += "profile=${URLEncoder.encode(profile, StandardCharsets.UTF_8.name())}"
+            }
+            snap?.runtimeRevision?.takeIf { it >= 0 }?.let { rev ->
+                queryParts += "request_id=${UUID.randomUUID()}"
+                queryParts += "expected_revision=$rev"
+                snap.runtimeGeneration?.let { gen -> queryParts += "expected_generation=$gen" }
+            }
+            val qs = if (queryParts.isNotEmpty()) "?${queryParts.joinToString("&")}" else ""
+            runCatching { authClient.delete(baseUrl, "/api/sessions/$sessionId$qs") }
+            dao.clearMessagesForSession(sessionId)
+            refreshSessions(archived = false)
+            refreshSessions(archived = true)
+        }
+
+    private suspend fun patchSessionWithSnapshot(
+        sessionId: String,
+        profile: String?,
+        fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit,
+    ) {
+        val baseUrl = activeBaseUrl ?: return
+        val profileQuery = if (!profile.isNullOrBlank()) {
+            "?profile=${URLEncoder.encode(profile, StandardCharsets.UTF_8.name())}"
+        } else {
+            ""
+        }
+        repeat(2) { attempt ->
+            val snap = fetchMutationSnapshot(baseUrl, sessionId, profile)
+            val body = buildJsonObject {
+                fields()
+                if (!profile.isNullOrBlank()) put("profile", profile)
+                snap?.runtimeRevision?.takeIf { it >= 0 }?.let { rev ->
+                    put("request_id", UUID.randomUUID().toString())
+                    put("expected_revision", rev)
+                    snap.runtimeGeneration?.let { gen -> put("expected_generation", gen) }
+                }
+            }.toString()
+            val result = runCatching {
+                authClient.patchJson(baseUrl, "/api/sessions/$sessionId$profileQuery", body)
+            }
+            if (result.isSuccess) return
+            val errMsg = result.exceptionOrNull()?.message.orEmpty()
+            if (attempt > 0 || !errMsg.contains("HTTP 409")) return
+        }
+    }
+
+    private suspend fun fetchMutationSnapshot(
+        baseUrl: String,
+        sessionId: String,
+        profile: String?,
+    ): MutationSnapshotDto? {
+        val profileQuery = if (!profile.isNullOrBlank()) {
+            "?profile=${URLEncoder.encode(profile, StandardCharsets.UTF_8.name())}"
+        } else {
+            ""
+        }
+        return runCatching {
+            val raw = authClient.getString(baseUrl, "/api/sessions/$sessionId/mutation-snapshot$profileQuery")
+            ConduitJson.decodeFromString<MutationSnapshotDto>(raw)
+        }.getOrNull()
     }
 
     private suspend fun createNewSession(profile: String?): Pair<String, String> {

@@ -1,8 +1,9 @@
 package io.github.hasid111.conduit.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,15 +23,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,14 +49,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import io.github.hasid111.conduit.data.local.ChatSessionEntity
 import io.github.hasid111.conduit.data.network.GatewayConnectionState
+import io.github.hasid111.conduit.data.network.MediaExtractor
+import io.github.hasid111.conduit.data.network.SearchResultDto
 import io.github.hasid111.conduit.ui.components.BotSquircleAvatar
 import io.github.hasid111.conduit.ui.components.ConnectionStatusPill
 import io.github.hasid111.conduit.ui.theme.ConduitRadii
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChatsPane(
@@ -54,14 +71,33 @@ fun ChatsPane(
     archivedSessions: List<ChatSessionEntity>,
     selectedSessionId: String?,
     connectionState: GatewayConnectionState,
+    onSearchServer: suspend (String) -> List<SearchResultDto>,
     onSelectSession: (ChatSessionEntity) -> Unit,
+    onSelectSearchResult: (SearchResultDto) -> Unit,
     onNewChat: () -> Unit,
     onRefreshArchived: () -> Unit,
+    onTogglePin: (ChatSessionEntity) -> Unit,
+    onRenameSession: (ChatSessionEntity, String) -> Unit,
+    onToggleArchive: (ChatSessionEntity) -> Unit,
+    onDeleteSession: (ChatSessionEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
     var showArchived by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var serverResults by remember { mutableStateOf<List<SearchResultDto>>(emptyList()) }
+    var renamingSession by remember { mutableStateOf<ChatSessionEntity?>(null) }
+    var deletingSession by remember { mutableStateOf<ChatSessionEntity?>(null) }
+
+    LaunchedEffect(query) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            serverResults = emptyList()
+            return@LaunchedEffect
+        }
+        delay(300)
+        serverResults = runCatching { onSearchServer(trimmed) }.getOrDefault(emptyList())
+    }
 
     val sourceList = if (showArchived) archivedSessions else activeSessions
     val filtered = remember(sourceList, query) {
@@ -73,6 +109,11 @@ fun ChatsPane(
                 it.title.lowercase().contains(q) || it.preview.lowercase().contains(q)
             }
         }
+    }
+
+    val extraServerMatches = remember(serverResults, filtered, showArchived) {
+        val localIds = filtered.map { it.id }.toSet()
+        serverResults.filter { it.resolvedId.isNotBlank() && it.resolvedId !in localIds && it.archived == showArchived }
     }
 
     Column(
@@ -117,7 +158,7 @@ fun ChatsPane(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search chats…") },
+            placeholder = { Text("Search chats & messages…") },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Rounded.Search,
@@ -157,7 +198,7 @@ fun ChatsPane(
 
         Spacer(Modifier.height(8.dp))
 
-        if (filtered.isEmpty()) {
+        if (filtered.isEmpty() && extraServerMatches.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
@@ -178,21 +219,100 @@ fun ChatsPane(
                         session = session,
                         isSelected = session.id == selectedSessionId,
                         onClick = { onSelectSession(session) },
+                        onTogglePin = { onTogglePin(session) },
+                        onRequestRename = { renamingSession = session },
+                        onToggleArchive = { onToggleArchive(session) },
+                        onRequestDelete = { deletingSession = session },
                     )
+                }
+
+                if (extraServerMatches.isNotEmpty()) {
+                    item(key = "server-search-header") {
+                        Text(
+                            text = "Message matches",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textTertiary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                    items(extraServerMatches, key = { "srv-${it.resolvedId}" }) { result ->
+                        ServerSearchResultRow(
+                            result = result,
+                            isSelected = result.resolvedId == selectedSessionId,
+                            onClick = { onSelectSearchResult(result) },
+                        )
+                    }
                 }
             }
         }
     }
+
+    renamingSession?.let { target ->
+        var newTitle by remember(target.id) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { renamingSession = null },
+            title = { Text("Rename chat") },
+            text = {
+                OutlinedTextField(
+                    value = newTitle,
+                    onValueChange = { newTitle = it },
+                    singleLine = true,
+                    label = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (newTitle.isNotBlank()) {
+                            onRenameSession(target, newTitle.trim())
+                        }
+                        renamingSession = null
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingSession = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    deletingSession?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingSession = null },
+            title = { Text("Delete chat?") },
+            text = {
+                Text("Permanently delete \"${target.title}\" from your Hermes host? This cannot be undone.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteSession(target)
+                        deletingSession = null
+                    }
+                ) { Text("Delete", color = palette.danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingSession = null }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatSessionRow(
     session: ChatSessionEntity,
     isSelected: Boolean,
     onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onRequestRename: () -> Unit,
+    onToggleArchive: () -> Unit,
+    onRequestDelete: () -> Unit,
 ) {
     val palette = LocalConduitPalette.current
     val shape = RoundedCornerShape(ConduitRadii.SelectedRow)
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
@@ -204,8 +324,11 @@ private fun ChatSessionRow(
                 color = if (isSelected) palette.accentBorder else Color.Transparent,
                 shape = shape,
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { menuExpanded = true },
+            )
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -261,6 +384,123 @@ private fun ChatSessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Chat actions",
+                    tint = palette.textTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(if (session.pinned) "Unpin" else "Pin") },
+                    leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onTogglePin()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onRequestRename()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (session.archived) "Restore" else "Archive") },
+                    leadingIcon = {
+                        Icon(
+                            if (session.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onToggleArchive()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete", color = palette.danger) },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = palette.danger)
+                    },
+                    onClick = {
+                        menuExpanded = false
+                        onRequestDelete()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ServerSearchResultRow(
+    result: SearchResultDto,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = LocalConduitPalette.current
+    val shape = RoundedCornerShape(ConduitRadii.SelectedRow)
+    val snippetParts = remember(result.snippet) {
+        MediaExtractor.parseSearchSnippet(result.snippet.orEmpty())
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (isSelected) palette.accentContainer else palette.cardSurface)
+            .border(1.dp, if (isSelected) palette.accentBorder else palette.line, shape)
+            .combinedClickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = result.title?.takeIf { it.isNotBlank() } ?: "Untitled Chat",
+            style = MaterialTheme.typography.titleSmall,
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (snippetParts.isNotEmpty()) {
+            val annotated = buildAnnotatedString {
+                snippetParts.forEach { part ->
+                    if (part.highlighted) {
+                        withStyle(
+                            SpanStyle(
+                                color = palette.accent,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        ) {
+                            append(part.text)
+                        }
+                    } else {
+                        append(part.text)
+                    }
+                }
+            }
+            Text(
+                text = annotated,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textTertiary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

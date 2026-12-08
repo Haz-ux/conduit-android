@@ -189,6 +189,36 @@ data class WaitingItemDto(
     val room: String? = null,
 )
 
+@Serializable
+data class SearchResultsResponse(
+    val results: List<SearchResultDto> = emptyList(),
+)
+
+@Serializable
+data class SearchResultDto(
+    val id: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+    val title: String? = null,
+    val snippet: String? = null,
+    val preview: String? = null,
+    val profile: String? = null,
+    val archived: Boolean = false,
+) {
+    val resolvedId: String
+        get() = sessionId ?: id.orEmpty()
+}
+
+@Serializable
+data class MutationSnapshotDto(
+    @SerialName("runtime_revision") val runtimeRevision: Long? = null,
+    @SerialName("runtime_generation") val runtimeGeneration: Long? = null,
+)
+
+@Serializable
+data class ReadDataUrlResponse(
+    val dataUrl: String? = null,
+)
+
 enum class NeedsYouKind {
     Approval,
     Clarify,

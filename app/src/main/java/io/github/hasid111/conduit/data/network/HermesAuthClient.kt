@@ -174,6 +174,19 @@ class HermesAuthClient {
             }
         }
 
+    suspend fun delete(baseUrl: String, path: String): String =
+        withContext(Dispatchers.IO) {
+            val req = baseRequestBuilder("$baseUrl$path")
+                .delete()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("DELETE $path failed (HTTP ${resp.code})")
+                }
+                resp.body?.string().orEmpty()
+            }
+        }
+
     fun buildWebSocketRequest(wsUrl: String): Request {
         val builder = Request.Builder()
             .url(wsUrl)
