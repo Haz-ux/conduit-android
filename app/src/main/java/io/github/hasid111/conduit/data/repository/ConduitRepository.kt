@@ -752,22 +752,24 @@ class ConduitRepository(
 
         val rooms = mutableListOf<GroupRoomDto>()
         var offset: Int? = null
-        repeat(10) {
+        for (pageIndex in 0 until 10) {
             val params = buildJsonObject {
                 put("include_disbanded", false)
                 offset?.let { put("offset", it) }
             }
             val listRes = runCatching {
                 gatewayClient.rpc("groups.list", params, timeoutMillis = 15_000L)
-            }.getOrNull() ?: return@repeat
+            }.getOrNull() ?: break
             val page = runCatching {
                 ConduitJson.decodeFromJsonElement<GroupsListResultDto>(listRes)
-            }.getOrNull() ?: return@repeat
+            }.getOrNull() ?: break
             rooms += page.rooms
             offset = page.nextOffset
-            if (offset == null) return@repeat
+            if (offset == null) break
         }
-        _groupRooms.value = rooms.sortedByDescending { it.updatedAt ?: it.createdAt ?: 0.0 }
+        _groupRooms.value = rooms
+            .distinctBy { it.roomId }
+            .sortedByDescending { it.updatedAt ?: it.createdAt ?: 0.0 }
     }
 
     suspend fun createGroupRoom(name: String, selectedBots: List<BotProfileEntity>): GroupRoomDto =
@@ -827,7 +829,7 @@ class ConduitRepository(
         val messages = mutableListOf<GroupChatMessage>()
         var cursor = 0L
 
-        repeat(10) {
+        for (pageIndex in 0 until 10) {
             val logRes = runCatching {
                 gatewayClient.rpc(
                     "groups.log",
@@ -837,9 +839,9 @@ class ConduitRepository(
                         put("limit", 200)
                     },
                 )
-            }.getOrNull() as? JsonObject ?: return@repeat
+            }.getOrNull() as? JsonObject ?: break
 
-            val events = logRes["events"] as? JsonArray ?: return@repeat
+            val events = logRes["events"] as? JsonArray ?: break
             events.forEach { el ->
                 val ev = el as? JsonObject ?: return@forEach
                 val kind = ev["kind"].asStringOrNull() ?: return@forEach
@@ -902,7 +904,7 @@ class ConduitRepository(
             val nextCursor = logRes["cursor"].asLongOrNull() ?: cursor
             val hasMore = logRes["has_more"].asBooleanOrNull() == true
             if (nextCursor > cursor) cursor = nextCursor
-            if (!hasMore || events.isEmpty()) return@repeat
+            if (!hasMore || events.isEmpty()) break
         }
 
         val driver = stateRes?.get("driver_status") as? JsonObject

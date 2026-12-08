@@ -192,7 +192,8 @@ fun BotsPane(
                             )
                         }
                     } else {
-                        items(groupRooms, key = { "room-${it.roomId}" }) { room ->
+                        val uniqueRooms = groupRooms.distinctBy { it.roomId }
+                        items(uniqueRooms, key = { "room-${it.roomId}" }) { room ->
                             val shape = RoundedCornerShape(ConduitRadii.Card)
                             Column(
                                 modifier = Modifier
