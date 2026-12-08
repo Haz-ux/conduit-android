@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import io.github.hasid111.conduit.data.local.ConduitDatabase
+import io.github.hasid111.conduit.data.local.CrashLogStore
 import io.github.hasid111.conduit.data.local.SecureCredentialStore
 import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.HermesGatewayClient
@@ -17,6 +18,7 @@ class ConduitApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogStore.install(this)
         createNotificationChannels()
 
         val authClient = HermesAuthClient()

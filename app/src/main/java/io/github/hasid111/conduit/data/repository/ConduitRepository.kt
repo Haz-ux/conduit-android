@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -207,7 +208,7 @@ class ConduitRepository(
         dao.upsertBots(entities)
     }
 
-    suspend fun openSession(sessionId: String, profile: String? = null) {
+    suspend fun openSession(sessionId: String, profile: String? = null) = withContext(Dispatchers.IO) {
         val params = buildJsonObject {
             put("session_id", sessionId)
             put("cols", 96)
@@ -216,7 +217,7 @@ class ConduitRepository(
         }
         val result = runCatching {
             gatewayClient.rpc("session.resume", params)
-        }.getOrNull() as? JsonObject ?: return
+        }.getOrNull() as? JsonObject ?: return@withContext
 
         val liveId = result["session_id"].asStringOrNull() ?: sessionId
         val storedId = result["stored_session_id"].asStringOrNull() ?: sessionId
@@ -267,7 +268,7 @@ class ConduitRepository(
         sessionId: String?,
         text: String,
         profile: String? = null,
-    ): String {
+    ): String = withContext(Dispatchers.IO) {
         val (storedId, liveId) = if (sessionId == null) {
             createNewSession(profile = profile)
         } else {
@@ -307,7 +308,7 @@ class ConduitRepository(
             isRunning = true,
             executionGeneration = _streamingTurn.value?.executionGeneration,
         )
-        return storedId
+        storedId
     }
 
     suspend fun stopStreaming(sessionId: String, profile: String? = null) {

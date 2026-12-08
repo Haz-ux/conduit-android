@@ -234,21 +234,20 @@ fun ConduitAppShell(
                                 onSendMessage = { text ->
                                     scope.launch {
                                         chatError = null
-                                        runCatching {
-                                            repository.sendMessage(
+                                        try {
+                                            val createdId = repository.sendMessage(
                                                 sessionId = resolvedSessionId,
                                                 text = text,
                                                 profile = activeProfile,
                                             )
-                                        }.onSuccess { createdId ->
-                                            if (resolvedSessionId == null) {
+                                            if (resolvedSessionId == null && createdId.isNotBlank()) {
                                                 listDetailNavigator.navigateTo(
                                                     ListDetailPaneScaffoldRole.Detail,
                                                     createdId,
                                                 )
                                             }
-                                        }.onFailure { err ->
-                                            chatError = err.message ?: "Could not send message"
+                                        } catch (t: Throwable) {
+                                            chatError = "${t::class.simpleName}: ${t.message ?: "Could not send message"}"
                                         }
                                     }
                                 },

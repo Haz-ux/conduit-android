@@ -77,10 +77,10 @@ fun ChatDetailPane(
     val listState = rememberLazyListState()
     val isRunning = streamingTurn?.isRunning == true
 
-    LaunchedEffect(messages.size, streamingTurn?.assistantBuffer?.length) {
+    LaunchedEffect(messages.size, streamingTurn?.assistantBuffer?.length, isRunning) {
         val total = messages.size + if (isRunning) 1 else 0
         if (total > 0) {
-            listState.animateScrollToItem(total - 1)
+            runCatching { listState.animateScrollToItem(total - 1) }
         }
     }
 
