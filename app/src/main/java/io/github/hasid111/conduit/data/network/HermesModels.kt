@@ -174,7 +174,25 @@ data class BotProfileDto(
 @Serializable
 data class WaitingListResponse(
     val ok: Boolean = false,
+    @SerialName("card_answers") val cardAnswers: Boolean = false,
     val waiting: List<WaitingItemDto> = emptyList(),
+)
+
+@Serializable
+data class WaitingDecisionQuestionDto(
+    val qid: String = "0",
+    val question: String = "",
+    val choices: List<String> = emptyList(),
+    @SerialName("multi_select") val multiSelect: Boolean = false,
+)
+
+@Serializable
+data class WaitingDecisionDto(
+    val kind: String = "",
+    @SerialName("request_id") val requestId: String? = null,
+    @SerialName("command_sha") val commandSha: String? = null,
+    val command: String? = null,
+    val questions: List<WaitingDecisionQuestionDto> = emptyList(),
 )
 
 @Serializable
@@ -187,6 +205,7 @@ data class WaitingItemDto(
     val questions: Int = 0,
     val at: Double? = null,
     val room: String? = null,
+    val decision: WaitingDecisionDto? = null,
 )
 
 @Serializable
@@ -219,6 +238,14 @@ data class ReadDataUrlResponse(
     val dataUrl: String? = null,
 )
 
+data class ClarifyQuestion(
+    val qid: String,
+    val question: String,
+    val choices: List<String> = emptyList(),
+    val multiSelect: Boolean = false,
+    val lockedAnswer: String? = null,
+)
+
 enum class NeedsYouKind {
     Approval,
     Clarify,
@@ -232,10 +259,85 @@ data class PendingNeedsYouItem(
     val summary: String,
     val command: String? = null,
     val choices: List<String> = listOf("once", "session", "always", "deny"),
+    val questions: List<ClarifyQuestion> = emptyList(),
     val isCanonicalAuthority: Boolean = false,
     val executionGeneration: Long? = null,
     val serverRequestId: String? = null,
+    val isPluginWaiting: Boolean = false,
+    val commandSha: String? = null,
+    val profile: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class GroupMemberDto(
+    @SerialName("member_id") val memberId: String,
+    val profile: String,
+    val handle: String,
+    @SerialName("display_name") val displayName: String? = null,
+)
+
+@Serializable
+data class GroupRoomDto(
+    @SerialName("room_id") val roomId: String,
+    val name: String,
+    val members: List<GroupMemberDto> = emptyList(),
+    @SerialName("updated_at") val updatedAt: Double? = null,
+    @SerialName("created_at") val createdAt: Double? = null,
+    @SerialName("disbanded_at") val disbandedAt: Double? = null,
+)
+
+@Serializable
+data class GroupsCapabilitiesDto(
+    val methods: List<String> = emptyList(),
+) {
+    val isSupported: Boolean
+        get() = REQUIRED_METHODS.all { it in methods }
+
+    companion object {
+        private val REQUIRED_METHODS = listOf(
+            "groups.list",
+            "groups.create",
+            "groups.state",
+            "groups.send",
+            "groups.log",
+        )
+    }
+}
+
+@Serializable
+data class GroupsListResultDto(
+    val rooms: List<GroupRoomDto> = emptyList(),
+    @SerialName("next_offset") val nextOffset: Int? = null,
+)
+
+data class GroupChatMessage(
+    val eventId: String,
+    val seq: Long,
+    val senderName: String,
+    val senderProfile: String?,
+    val text: String,
+    val isUser: Boolean,
+    val isError: Boolean = false,
+)
+
+data class GroupPendingApproval(
+    val requestId: String,
+    val memberId: String,
+    val taskId: String,
+    val executionGeneration: Long,
+    val command: String?,
+    val description: String,
+    val choices: List<String> = listOf("once", "deny"),
+)
+
+data class GroupRoomDetailState(
+    val room: GroupRoomDto,
+    val messages: List<GroupChatMessage> = emptyList(),
+    val activeMemberNames: List<String> = emptyList(),
+    val isRunning: Boolean = false,
+    val pendingApprovals: List<GroupPendingApproval> = emptyList(),
+    val lastCursor: Long = 0L,
 )
 
 object AuthProbeResolver {

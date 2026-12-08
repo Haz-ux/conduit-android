@@ -30,8 +30,8 @@ Optional repository secrets for signed Release APKs on tags:
 ## Roadmap
 
 - **Phase 1 (Complete):** Project scaffold, protocol/design docs, Hermes auth & JSON-RPC WebSocket client, Room cache, Android Keystore credential store, adaptive Phone/Tablet UI shell, opt-in background listener service, unit tests, and GitHub Actions CI.
-- **Phase 2:** Rich Markdown & syntax-highlighted code renderer, photo/camera/file attachment picker & upload (`image.attach_bytes`, `file.attach`), photo mosaics, server-side chat search (`/api/sessions/search`), and archive/pin/rename actions.
-- **Phase 3:** Full Group Chats (`groups.*`), multi-question Clarify forms, and optional `conduit_push/waiting` cross-profile polling.
+- **Phase 2 (Complete):** Rich Markdown & syntax-highlighted code renderer, photo/camera/file attachment picker & upload (`image.attach_bytes`, `file.attach`), photo mosaics & lightbox, server-side chat search (`/api/sessions/search`), and chat Pin/Rename/Archive/Delete actions.
+- **Phase 3 (Complete):** Group Chats (`groups.*` room creation, live logs, `@handle` messaging, stop & approvals), multi-question Clarify forms (single/multi-select, custom answers, skip), optional `conduit_push/waiting` cross-profile polling, and custom bot avatars (`profiles.get_asset`).
 
 ## License & Attribution
 

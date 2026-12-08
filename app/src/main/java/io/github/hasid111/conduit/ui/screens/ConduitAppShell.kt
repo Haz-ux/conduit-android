@@ -71,11 +71,16 @@ fun ConduitAppShell(
     val activeSessions by repository.activeSessions.collectAsStateWithLifecycle(initialValue = emptyList())
     val archivedSessions by repository.archivedSessions.collectAsStateWithLifecycle(initialValue = emptyList())
     val bots by repository.bots.collectAsStateWithLifecycle(initialValue = emptyList())
+    val groupsSupported by repository.groupsSupported.collectAsStateWithLifecycle()
+    val groupRooms by repository.groupRooms.collectAsStateWithLifecycle()
+    val activeGroupRoom by repository.activeGroupRoom.collectAsStateWithLifecycle()
     val pendingNeedsYou by repository.pendingNeedsYou.collectAsStateWithLifecycle()
     val streamingTurn by repository.streamingTurn.collectAsStateWithLifecycle()
 
     val listDetailNavigator = rememberListDetailPaneScaffoldNavigator<String>()
-    val selectedSessionId = listDetailNavigator.currentDestination?.contentKey
+    val selectedKey = listDetailNavigator.currentDestination?.contentKey
+    val selectedRoomId = selectedKey?.takeIf { it.startsWith(ROOM_KEY_PREFIX) }?.removePrefix(ROOM_KEY_PREFIX)
+    val selectedSessionId = selectedKey?.takeUnless { it.startsWith(ROOM_KEY_PREFIX) }
     val currentMessages by remember(selectedSessionId) {
         if (selectedSessionId.isNullOrBlank() || selectedSessionId == NEW_CHAT_KEY) {
             kotlinx.coroutines.flow.flowOf(emptyList())
@@ -84,9 +89,12 @@ fun ConduitAppShell(
         }
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    LaunchedEffect(selectedSessionId) {
+    LaunchedEffect(selectedKey) {
         chatError = null
-        if (!selectedSessionId.isNullOrBlank() && selectedSessionId != NEW_CHAT_KEY) {
+        if (selectedRoomId != null) {
+            runCatching { repository.openGroupRoom(selectedRoomId) }
+                .onFailure { err -> chatError = err.message ?: "Failed to load group room" }
+        } else if (!selectedSessionId.isNullOrBlank() && selectedSessionId != NEW_CHAT_KEY) {
             runCatching {
                 repository.openSession(selectedSessionId, profile = activeProfile)
             }.onFailure { err ->
@@ -206,6 +214,9 @@ fun ConduitAppShell(
 
                             ConduitDestination.Bots -> BotsPane(
                                 bots = bots,
+                                groupsSupported = groupsSupported,
+                                groupRooms = groupRooms,
+                                loadAvatarBytes = { profile -> repository.loadBotAvatarBytes(profile) },
                                 onSelectBot = { bot ->
                                     activeTitle = bot.displayName
                                     activeProfile = bot.name
@@ -217,6 +228,26 @@ fun ConduitAppShell(
                                         )
                                     }
                                 },
+                                onSelectGroupRoom = { room ->
+                                    scope.launch {
+                                        listDetailNavigator.navigateTo(
+                                            ListDetailPaneScaffoldRole.Detail,
+                                            "$ROOM_KEY_PREFIX${room.roomId}",
+                                        )
+                                    }
+                                },
+                                onCreateGroupRoom = { name, pickedBots ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.createGroupRoom(name, pickedBots)
+                                        }.onSuccess { createdRoom ->
+                                            listDetailNavigator.navigateTo(
+                                                ListDetailPaneScaffoldRole.Detail,
+                                                "$ROOM_KEY_PREFIX${createdRoom.roomId}",
+                                            )
+                                        }
+                                    }
+                                },
                             )
 
                             ConduitDestination.NeedsYou -> NeedsYouPane(
@@ -224,8 +255,13 @@ fun ConduitAppShell(
                                 onApprove = { item, choice ->
                                     scope.launch { runCatching { repository.respondToApproval(item, choice) } }
                                 },
-                                onAnswerClarify = { item, answer ->
-                                    scope.launch { runCatching { repository.answerClarify(item, answer) } }
+                                onAnswerClarifyQuestion = { item, qid, answer ->
+                                    scope.launch {
+                                        runCatching { repository.answerClarifyQuestion(item, qid, answer) }
+                                    }
+                                },
+                                onSkipAllClarify = { item ->
+                                    scope.launch { runCatching { repository.skipAllClarify(item) } }
                                 },
                             )
 
@@ -250,13 +286,39 @@ fun ConduitAppShell(
                 },
                 detailPane = {
                     AnimatedPane {
-                        if (selectedSessionId == null) {
+                        val currentRoomState = activeGroupRoom?.takeIf { it.room.roomId == selectedRoomId }
+                        if (selectedRoomId != null && currentRoomState != null) {
+                            GroupChatDetailPane(
+                                roomState = currentRoomState,
+                                showBackButton = listDetailNavigator.canNavigateBack(),
+                                loadAvatarBytes = { profile -> repository.loadBotAvatarBytes(profile) },
+                                onBack = { scope.launch { listDetailNavigator.navigateBack() } },
+                                onRefresh = {
+                                    scope.launch { runCatching { repository.openGroupRoom(selectedRoomId) } }
+                                },
+                                onSendMessage = { text ->
+                                    scope.launch {
+                                        runCatching { repository.sendGroupMessage(selectedRoomId, text) }
+                                    }
+                                },
+                                onStopRoom = {
+                                    scope.launch {
+                                        runCatching { repository.stopGroupRoom(selectedRoomId) }
+                                    }
+                                },
+                                onApproveAction = { appr, choice ->
+                                    scope.launch {
+                                        runCatching { repository.approveGroupAction(selectedRoomId, appr, choice) }
+                                    }
+                                },
+                            )
+                        } else if (selectedSessionId == null) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "Select a chat or start a new conversation",
+                                    text = "Select a chat, bot, or group room to begin",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = palette.textTertiary,
                                 )
@@ -315,3 +377,4 @@ fun ConduitAppShell(
 }
 
 private const val NEW_CHAT_KEY = "__conduit_new_chat__"
+private const val ROOM_KEY_PREFIX = "room:"

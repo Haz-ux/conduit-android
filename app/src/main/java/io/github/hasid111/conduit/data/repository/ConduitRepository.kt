@@ -7,9 +7,17 @@ import io.github.hasid111.conduit.data.local.ConduitDao
 import io.github.hasid111.conduit.data.local.ConduitPreferences
 import io.github.hasid111.conduit.data.local.SecureCredentialStore
 import io.github.hasid111.conduit.data.network.ClassicServerRequest
+import io.github.hasid111.conduit.data.network.ClarifyQuestion
 import io.github.hasid111.conduit.data.network.ConduitJson
 import io.github.hasid111.conduit.data.network.GatewayConnectionState
 import io.github.hasid111.conduit.data.network.GatewayEventEnvelope
+import io.github.hasid111.conduit.data.network.GroupChatMessage
+import io.github.hasid111.conduit.data.network.GroupMemberDto
+import io.github.hasid111.conduit.data.network.GroupPendingApproval
+import io.github.hasid111.conduit.data.network.GroupRoomDetailState
+import io.github.hasid111.conduit.data.network.GroupRoomDto
+import io.github.hasid111.conduit.data.network.GroupsCapabilitiesDto
+import io.github.hasid111.conduit.data.network.GroupsListResultDto
 import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.HermesConnectionConfig
 import io.github.hasid111.conduit.data.network.HermesGatewayClient
@@ -23,11 +31,14 @@ import io.github.hasid111.conduit.data.network.ReadDataUrlResponse
 import io.github.hasid111.conduit.data.network.SearchResultDto
 import io.github.hasid111.conduit.data.network.SearchResultsResponse
 import io.github.hasid111.conduit.data.network.SessionsListResponse
+import io.github.hasid111.conduit.data.network.WaitingListResponse
 import io.github.hasid111.conduit.ui.theme.ConduitAccentPreset
 import io.github.hasid111.conduit.ui.theme.ThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -86,14 +97,30 @@ class ConduitRepository(
         override fun sizeOf(key: String, value: ByteArray): Int = value.size
     }
 
+    // In-memory cache for custom bot avatars fetched via profiles.get_asset
+    private val botAvatarCache = ConcurrentHashMap<String, ByteArray>()
+    private val missingBotAvatars = ConcurrentHashMap.newKeySet<String>()
+
     @Volatile
     private var serverSearchSupported: Boolean = true
+
+    @Volatile
+    private var pluginWaitingSupported: Boolean = true
 
     val preferences: Flow<ConduitPreferences> = credentialStore.preferences
     val connectionState: StateFlow<GatewayConnectionState> = gatewayClient.connectionState
     val activeSessions: Flow<List<ChatSessionEntity>> = dao.observeActiveSessions()
     val archivedSessions: Flow<List<ChatSessionEntity>> = dao.observeArchivedSessions()
     val bots: Flow<List<BotProfileEntity>> = dao.observeBots()
+
+    private val _groupsSupported = MutableStateFlow(false)
+    val groupsSupported: StateFlow<Boolean> = _groupsSupported.asStateFlow()
+
+    private val _groupRooms = MutableStateFlow<List<GroupRoomDto>>(emptyList())
+    val groupRooms: StateFlow<List<GroupRoomDto>> = _groupRooms.asStateFlow()
+
+    private val _activeGroupRoom = MutableStateFlow<GroupRoomDetailState?>(null)
+    val activeGroupRoom: StateFlow<GroupRoomDetailState?> = _activeGroupRoom.asStateFlow()
 
     private val _pendingNeedsYou = MutableStateFlow<List<PendingNeedsYouItem>>(emptyList())
     val pendingNeedsYou: StateFlow<List<PendingNeedsYouItem>> = _pendingNeedsYou.asStateFlow()
@@ -113,6 +140,15 @@ class ConduitRepository(
         scope.launch {
             gatewayClient.serverRequests.collect { req ->
                 runCatching { handleClassicServerRequest(req) }
+            }
+        }
+        // Periodic cross-profile waiting poll when conduit_push plugin is installed
+        scope.launch {
+            while (isActive) {
+                delay(20_000L)
+                if (connectionState.value == GatewayConnectionState.Connected && pluginWaitingSupported) {
+                    runCatching { refreshPluginWaiting() }
+                }
             }
         }
     }
@@ -484,7 +520,22 @@ class ConduitRepository(
         }
     }
 
-    suspend fun respondToApproval(item: PendingNeedsYouItem, choice: String) {
+    suspend fun respondToApproval(item: PendingNeedsYouItem, choice: String) = withContext(Dispatchers.IO) {
+        if (item.isPluginWaiting) {
+            val baseUrl = activeBaseUrl ?: return@withContext
+            val profileQuery = item.profile?.takeIf { it.isNotBlank() }?.let {
+                "?profile=${URLEncoder.encode(it, StandardCharsets.UTF_8.name())}"
+            }.orEmpty()
+            val body = buildJsonObject {
+                put("session_id", item.sessionId)
+                put("choice", if (choice == "deny") "deny" else "once")
+                item.commandSha?.let { put("command_sha", it) }
+            }.toString()
+            authClient.postJson(baseUrl, "/api/plugins/conduit_push/waiting/approval$profileQuery", body)
+            _pendingNeedsYou.update { list -> list.filterNot { it.id == item.id } }
+            return@withContext
+        }
+
         val liveId = storedToLiveId[item.sessionId] ?: item.sessionId
         if (item.isCanonicalAuthority) {
             val params = buildJsonObject {
@@ -504,29 +555,436 @@ class ConduitRepository(
         _pendingNeedsYou.update { list -> list.filterNot { it.id == item.id } }
     }
 
-    suspend fun answerClarify(item: PendingNeedsYouItem, answer: String) {
+    suspend fun answerClarifyQuestion(
+        item: PendingNeedsYouItem,
+        questionId: String,
+        answer: String?,
+    ) = withContext(Dispatchers.IO) {
+        if (item.isPluginWaiting) {
+            val baseUrl = activeBaseUrl ?: return@withContext
+            val profileQuery = item.profile?.takeIf { it.isNotBlank() }?.let {
+                "?profile=${URLEncoder.encode(it, StandardCharsets.UTF_8.name())}"
+            }.orEmpty()
+            val body = buildJsonObject {
+                put("request_id", item.serverRequestId ?: item.id)
+                put("question_id", questionId)
+                if (answer == null) put("answer", kotlinx.serialization.json.JsonNull) else put("answer", answer)
+            }.toString()
+            authClient.postJson(baseUrl, "/api/plugins/conduit_push/waiting/answer$profileQuery", body)
+            markClarifyQuestionLocked(item.id, questionId, answer ?: "(skipped)")
+            return@withContext
+        }
+
         val liveId = storedToLiveId[item.sessionId] ?: item.sessionId
         if (item.isCanonicalAuthority) {
             val params = buildJsonObject {
                 put("session_id", liveId)
                 put("prompt_id", item.id)
-                put("answer", answer)
+                put("answer", answer.orEmpty())
                 item.executionGeneration?.let { put("execution_generation", it) }
             }
             gatewayClient.rpc("clarify.respond", params)
+            _pendingNeedsYou.update { list -> list.filterNot { it.id == item.id } }
         } else {
             val reqId = item.serverRequestId ?: item.id
-            gatewayClient.rpc(
+            val result = gatewayClient.rpc(
                 method = "clarify.lock",
                 params = buildJsonObject {
                     put("request_id", reqId)
-                    put("question_id", "0")
-                    put("answer", answer)
+                    put("question_id", questionId)
+                    if (answer == null) put("answer", kotlinx.serialization.json.JsonNull) else put("answer", answer)
+                },
+            ) as? JsonObject
+            val remaining = result?.get("remaining").asStringList()
+            val status = result?.get("status").asStringOrNull()
+            if (status == "expired" || remaining.isEmpty()) {
+                _pendingNeedsYou.update { list -> list.filterNot { it.id == item.id } }
+            } else {
+                markClarifyQuestionLocked(item.id, questionId, answer ?: "(skipped)")
+            }
+        }
+    }
+
+    suspend fun skipAllClarify(item: PendingNeedsYouItem) = withContext(Dispatchers.IO) {
+        if (item.isCanonicalAuthority) {
+            answerClarifyQuestion(item, item.questions.firstOrNull()?.qid ?: "0", "")
+        } else if (!item.isPluginWaiting) {
+            val reqId = item.serverRequestId ?: item.id
+            gatewayClient.replyToServerRequest(reqId, JsonObject(emptyMap()))
+            _pendingNeedsYou.update { list -> list.filterNot { it.id == item.id } }
+        } else {
+            item.questions.filter { it.lockedAnswer == null }.forEach { q ->
+                runCatching { answerClarifyQuestion(item, q.qid, null) }
+            }
+            _pendingNeedsYou.update { list -> list.filterNot { it.id == item.id } }
+        }
+    }
+
+    private fun markClarifyQuestionLocked(itemId: String, qid: String, answerDisplay: String) {
+        _pendingNeedsYou.update { list ->
+            list.mapNotNull { current ->
+                if (current.id != itemId) {
+                    current
+                } else {
+                    val updatedQuestions = current.questions.map { q ->
+                        if (q.qid == qid) q.copy(lockedAnswer = answerDisplay) else q
+                    }
+                    if (updatedQuestions.isNotEmpty() && updatedQuestions.all { it.lockedAnswer != null }) {
+                        null
+                    } else {
+                        current.copy(questions = updatedQuestions)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun loadBotAvatarBytes(profileName: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (profileName.isBlank() || profileName in missingBotAvatars) return@withContext null
+        botAvatarCache[profileName]?.let { return@withContext it }
+
+        val result = runCatching {
+            gatewayClient.rpc(
+                method = "profiles.get_asset",
+                params = buildJsonObject {
+                    put("name", profileName)
+                    put("asset", "avatar")
+                },
+                timeoutMillis = 15_000L,
+            )
+        }.getOrNull() as? JsonObject ?: return@withContext null
+
+        if (result["found"].asBooleanOrNull() != true) {
+            missingBotAvatars += profileName
+            return@withContext null
+        }
+
+        val rawData = result["data"].asStringOrNull() ?: return@withContext null
+        val base64Part = rawData.substringAfter("base64,", rawData)
+        runCatching {
+            val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+            if (bytes.isNotEmpty()) botAvatarCache[profileName] = bytes
+            bytes
+        }.getOrNull()
+    }
+
+    suspend fun refreshPluginWaiting() = withContext(Dispatchers.IO) {
+        val baseUrl = activeBaseUrl ?: return@withContext
+        if (!pluginWaitingSupported) return@withContext
+
+        val raw = runCatching {
+            authClient.getString(baseUrl, "/api/plugins/conduit_push/waiting")
+        }.onFailure { err ->
+            if (err.message.orEmpty().contains("HTTP 404")) {
+                pluginWaitingSupported = false
+            }
+        }.getOrNull() ?: return@withContext
+
+        val parsed = runCatching {
+            ConduitJson.decodeFromString<WaitingListResponse>(raw)
+        }.getOrNull() ?: return@withContext
+        if (!parsed.ok) return@withContext
+
+        val pluginItems = parsed.waiting.mapNotNull { w ->
+            val sid = w.sessionIds.firstOrNull() ?: return@mapNotNull null
+            when (w.kind) {
+                "approval" -> PendingNeedsYouItem(
+                    id = "plugin-${w.id}",
+                    sessionId = sid,
+                    kind = NeedsYouKind.Approval,
+                    title = w.title?.takeIf { it.isNotBlank() } ?: "Approval needed",
+                    summary = w.summary ?: "Hermes wants to run a command",
+                    command = w.decision?.command,
+                    choices = listOf("once", "deny"),
+                    isPluginWaiting = true,
+                    commandSha = w.decision?.commandSha,
+                )
+
+                "question" -> {
+                    val qs = w.decision?.questions?.map { q ->
+                        ClarifyQuestion(
+                            qid = q.qid,
+                            question = q.question,
+                            choices = q.choices,
+                            multiSelect = q.multiSelect,
+                        )
+                    }.orEmpty().ifEmpty {
+                        listOf(ClarifyQuestion(qid = "0", question = w.summary ?: "Hermes has a question"))
+                    }
+                    PendingNeedsYouItem(
+                        id = "plugin-${w.id}",
+                        sessionId = sid,
+                        kind = NeedsYouKind.Clarify,
+                        title = w.title?.takeIf { it.isNotBlank() } ?: "Question from Hermes",
+                        summary = qs.first().question,
+                        questions = qs,
+                        serverRequestId = w.decision?.requestId ?: w.id,
+                        isPluginWaiting = true,
+                    )
+                }
+
+                else -> null
+            }
+        }
+
+        _pendingNeedsYou.update { existing ->
+            val liveItems = existing.filterNot { it.isPluginWaiting }
+            val liveSessionIds = liveItems.map { it.sessionId }.toSet()
+            val dedupedPlugin = pluginItems.filterNot { it.sessionId in liveSessionIds }
+            liveItems + dedupedPlugin
+        }
+    }
+
+    suspend fun refreshGroups() = withContext(Dispatchers.IO) {
+        val capsRes = runCatching {
+            gatewayClient.rpc("groups.capabilities", JsonObject(emptyMap()), timeoutMillis = 15_000L)
+        }.getOrNull() ?: run {
+            _groupsSupported.value = false
+            return@withContext
+        }
+
+        val caps = runCatching {
+            ConduitJson.decodeFromJsonElement<GroupsCapabilitiesDto>(capsRes)
+        }.getOrNull()
+        val supported = caps?.isSupported == true
+        _groupsSupported.value = supported
+        if (!supported) return@withContext
+
+        val rooms = mutableListOf<GroupRoomDto>()
+        var offset: Int? = null
+        repeat(10) {
+            val params = buildJsonObject {
+                put("include_disbanded", false)
+                offset?.let { put("offset", it) }
+            }
+            val listRes = runCatching {
+                gatewayClient.rpc("groups.list", params, timeoutMillis = 15_000L)
+            }.getOrNull() ?: return@repeat
+            val page = runCatching {
+                ConduitJson.decodeFromJsonElement<GroupsListResultDto>(listRes)
+            }.getOrNull() ?: return@repeat
+            rooms += page.rooms
+            offset = page.nextOffset
+            if (offset == null) return@repeat
+        }
+        _groupRooms.value = rooms.sortedByDescending { it.updatedAt ?: it.createdAt ?: 0.0 }
+    }
+
+    suspend fun createGroupRoom(name: String, selectedBots: List<BotProfileEntity>): GroupRoomDto =
+        withContext(Dispatchers.IO) {
+            require(selectedBots.size in 2..6) { "Group rooms require 2 to 6 bots." }
+            val usedHandles = mutableSetOf<String>()
+            val membersJson = buildJsonArray {
+                selectedBots.forEach { bot ->
+                    val baseHandle = if (bot.isDefault || bot.name == "default") "hermes" else bot.name.lowercase()
+                    var handle = baseHandle
+                    var suffix = 2
+                    while (handle in usedHandles) {
+                        handle = "$baseHandle$suffix"
+                        suffix++
+                    }
+                    usedHandles += handle
+                    add(
+                        buildJsonObject {
+                            put("member_id", bot.name)
+                            put("profile", bot.name)
+                            put("handle", handle)
+                            put("display_name", bot.displayName)
+                        }
+                    )
+                }
+            }
+            val params = buildJsonObject {
+                put("room_id", UUID.randomUUID().toString())
+                put("name", name.trim())
+                put("members", membersJson)
+            }
+            val res = gatewayClient.rpc("groups.create", params) as? JsonObject
+                ?: throw IOException("Failed to create group room")
+            val roomObj = res["room"] ?: throw IOException("groups.create missing room")
+            val room = ConduitJson.decodeFromJsonElement<GroupRoomDto>(roomObj)
+            refreshGroups()
+            room
+        }
+
+    suspend fun openGroupRoom(roomId: String) = withContext(Dispatchers.IO) {
+        val room = _groupRooms.value.firstOrNull { it.roomId == roomId }
+        val stateRes = runCatching {
+            gatewayClient.rpc(
+                "groups.state",
+                buildJsonObject {
+                    put("room_id", roomId)
+                    put("include_disbanded", true)
                 },
             )
+        }.getOrNull() as? JsonObject
+
+        val resolvedRoom = stateRes?.get("room")?.let {
+            runCatching { ConduitJson.decodeFromJsonElement<GroupRoomDto>(it) }.getOrNull()
+        } ?: room ?: return@withContext
+
+        val memberById = resolvedRoom.members.associateBy { it.memberId }
+        val messages = mutableListOf<GroupChatMessage>()
+        var cursor = 0L
+
+        repeat(10) {
+            val logRes = runCatching {
+                gatewayClient.rpc(
+                    "groups.log",
+                    buildJsonObject {
+                        put("room_id", roomId)
+                        put("since_seq", cursor)
+                        put("limit", 200)
+                    },
+                )
+            }.getOrNull() as? JsonObject ?: return@repeat
+
+            val events = logRes["events"] as? JsonArray ?: return@repeat
+            events.forEach { el ->
+                val ev = el as? JsonObject ?: return@forEach
+                val kind = ev["kind"].asStringOrNull() ?: return@forEach
+                val eventId = ev["event_id"].asStringOrNull() ?: UUID.randomUUID().toString()
+                val seq = ev["seq"].asLongOrNull() ?: 0L
+                val payload = ev["payload"] as? JsonObject ?: JsonObject(emptyMap())
+                val actor = ev["actor"] as? JsonObject
+
+                when (kind) {
+                    "message.user" -> {
+                        val text = payload["text"].asStringOrNull().orEmpty()
+                        if (text.isNotBlank()) {
+                            messages += GroupChatMessage(
+                                eventId = eventId,
+                                seq = seq,
+                                senderName = "You",
+                                senderProfile = null,
+                                text = text,
+                                isUser = true,
+                            )
+                        }
+                    }
+
+                    "message.member" -> {
+                        val text = payload["text"].asStringOrNull().orEmpty()
+                        val memberId = payload["member_id"].asStringOrNull() ?: actor?.get("id").asStringOrNull()
+                        val member = memberId?.let { memberById[it] }
+                        val senderName = actor?.get("display_name").asStringOrNull()
+                            ?: member?.displayName
+                            ?: member?.profile
+                            ?: "Bot"
+                        val senderProfile = actor?.get("profile").asStringOrNull() ?: member?.profile
+                        if (text.isNotBlank()) {
+                            messages += GroupChatMessage(
+                                eventId = eventId,
+                                seq = seq,
+                                senderName = senderName,
+                                senderProfile = senderProfile,
+                                text = text,
+                                isUser = false,
+                            )
+                        }
+                    }
+
+                    "turn.failed" -> {
+                        val err = payload["error"].asStringOrNull() ?: "Turn failed"
+                        messages += GroupChatMessage(
+                            eventId = eventId,
+                            seq = seq,
+                            senderName = "System",
+                            senderProfile = null,
+                            text = err,
+                            isUser = false,
+                            isError = true,
+                        )
+                    }
+                }
+            }
+
+            val nextCursor = logRes["cursor"].asLongOrNull() ?: cursor
+            val hasMore = logRes["has_more"].asBooleanOrNull() == true
+            if (nextCursor > cursor) cursor = nextCursor
+            if (!hasMore || events.isEmpty()) return@repeat
         }
-        _pendingNeedsYou.update { list -> list.filterNot { it.id == item.id } }
+
+        val driver = stateRes?.get("driver_status") as? JsonObject
+        val isRunning = driver?.get("running").asBooleanOrNull() == true ||
+            driver?.get("working").asBooleanOrNull() == true
+        val activeNames = (driver?.get("member_activity") as? JsonArray)
+            ?.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val mid = obj["member_id"].asStringOrNull() ?: return@mapNotNull null
+                val status = obj["status"].asStringOrNull() ?: ""
+                if (status == "running" || status == "queued") {
+                    memberById[mid]?.displayName ?: mid
+                } else {
+                    null
+                }
+            }.orEmpty()
+
+        val pendingApprovals = (driver?.get("pending_actions") as? JsonArray)
+            ?.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                if (obj["kind"].asStringOrNull() != "approval") return@mapNotNull null
+                val approval = obj["approval"] as? JsonObject ?: return@mapNotNull null
+                GroupPendingApproval(
+                    requestId = obj["request_id"].asStringOrNull() ?: return@mapNotNull null,
+                    memberId = obj["member_id"].asStringOrNull() ?: return@mapNotNull null,
+                    taskId = obj["task_id"].asStringOrNull() ?: return@mapNotNull null,
+                    executionGeneration = obj["execution_generation"].asLongOrNull() ?: 0L,
+                    command = approval["command"].asStringOrNull(),
+                    description = approval["description"].asStringOrNull() ?: "Approval needed",
+                    choices = approval["choices"].asStringList().ifEmpty { listOf("once", "deny") },
+                )
+            }.orEmpty()
+
+        _activeGroupRoom.value = GroupRoomDetailState(
+            room = resolvedRoom,
+            messages = messages.distinctBy { it.eventId },
+            activeMemberNames = activeNames,
+            isRunning = isRunning,
+            pendingApprovals = pendingApprovals,
+            lastCursor = cursor,
+        )
     }
+
+    suspend fun sendGroupMessage(roomId: String, text: String) = withContext(Dispatchers.IO) {
+        val eventId = UUID.randomUUID().toString()
+        val params = buildJsonObject {
+            put("room_id", roomId)
+            put("event_id", eventId)
+            put(
+                "payload",
+                buildJsonObject {
+                    put("text", text)
+                    put("thread_id", eventId)
+                }
+            )
+        }
+        gatewayClient.rpc("groups.send", params)
+        openGroupRoom(roomId)
+    }
+
+    suspend fun stopGroupRoom(roomId: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            gatewayClient.rpc("groups.stop", buildJsonObject { put("room_id", roomId) })
+        }
+        openGroupRoom(roomId)
+    }
+
+    suspend fun approveGroupAction(roomId: String, approval: GroupPendingApproval, choice: String) =
+        withContext(Dispatchers.IO) {
+            gatewayClient.rpc(
+                "groups.approve",
+                buildJsonObject {
+                    put("room_id", roomId)
+                    put("member_id", approval.memberId)
+                    put("task_id", approval.taskId)
+                    put("execution_generation", approval.executionGeneration)
+                    put("choice", if (choice == "deny") "deny" else "once")
+                    put("request_id", approval.requestId)
+                },
+            )
+            openGroupRoom(roomId)
+        }
 
     suspend fun setSessionArchived(sessionId: String, archived: Boolean, profile: String? = null) =
         withContext(Dispatchers.IO) {
@@ -660,6 +1118,8 @@ class ConduitRepository(
                 liveToStoredId.clear()
                 refreshSessions(archived = false)
                 refreshBots()
+                refreshGroups()
+                refreshPluginWaiting()
             }
 
             "sessions.changed", "session.title" -> {
@@ -668,6 +1128,14 @@ class ConduitRepository(
 
             "profiles.changed" -> {
                 refreshBots()
+            }
+
+            "groups.changed" -> {
+                refreshGroups()
+                val activeRoomId = _activeGroupRoom.value?.room?.roomId
+                if (activeRoomId != null) {
+                    openGroupRoom(activeRoomId)
+                }
             }
 
             "message.start" -> {
@@ -791,13 +1259,23 @@ class ConduitRepository(
                 val sid = resolveStoredId(rawSid)
                 val promptId = event.payload["prompt_id"].asStringOrNull() ?: return
                 val choices = event.payload["choices"].asStringList()
+                val questionText = event.payload["question"].asStringOrNull() ?: "Hermes has a question"
+                val multiSelect = event.payload["multi_select"].asBooleanOrNull() == true
                 val item = PendingNeedsYouItem(
                     id = promptId,
                     sessionId = sid,
                     kind = NeedsYouKind.Clarify,
                     title = "Question from Hermes",
-                    summary = event.payload["question"].asStringOrNull() ?: "Hermes has a question",
+                    summary = questionText,
                     choices = choices,
+                    questions = listOf(
+                        ClarifyQuestion(
+                            qid = promptId,
+                            question = questionText,
+                            choices = choices,
+                            multiSelect = multiSelect,
+                        )
+                    ),
                     isCanonicalAuthority = true,
                     executionGeneration = event.payload["execution_generation"].asLongOrNull()
                         ?: event.executionGeneration,
@@ -842,18 +1320,19 @@ class ConduitRepository(
             }
 
             "clarify" -> {
-                val firstQuestion = (req.params["questions"] as? JsonArray)?.firstOrNull() as? JsonObject
-                val questionText = firstQuestion?.get("question").asStringOrNull()
-                    ?: "Hermes has a question"
-                val choices = firstQuestion?.get("choices").asStringList()
+                val parsedQuestions = parseClassicClarifyQuestions(req.params)
+                val firstQuestion = parsedQuestions.firstOrNull()
                 addPendingNeedsYou(
                     PendingNeedsYouItem(
                         id = req.id,
                         sessionId = sid,
                         kind = NeedsYouKind.Clarify,
-                        title = "Question from Hermes",
-                        summary = questionText,
-                        choices = choices,
+                        title = if (parsedQuestions.size > 1) "${parsedQuestions.size} questions from Hermes" else "Question from Hermes",
+                        summary = firstQuestion?.question ?: "Hermes has a question",
+                        choices = firstQuestion?.choices.orEmpty(),
+                        questions = parsedQuestions.ifEmpty {
+                            listOf(ClarifyQuestion(qid = "0", question = "Hermes has a question"))
+                        },
                         isCanonicalAuthority = false,
                         serverRequestId = req.id,
                     )
@@ -870,6 +1349,30 @@ class ConduitRepository(
 
     companion object {
         private val EXCLUDED_SOURCES = setOf("cron", "kanban", "oneshot", "tool")
+
+        internal fun parseClassicClarifyQuestions(params: JsonObject): List<ClarifyQuestion> {
+            val answersObj = params["answers"] as? JsonObject
+            val rawQuestions = params["questions"] as? JsonArray ?: return emptyList()
+            return rawQuestions.mapIndexedNotNull { index, el ->
+                val obj = el as? JsonObject ?: return@mapIndexedNotNull null
+                val qid = obj["qid"].asStringOrNull() ?: index.toString()
+                val text = obj["question"].asStringOrNull() ?: return@mapIndexedNotNull null
+                val locked = answersObj?.get(qid)?.let { ans ->
+                    when (ans) {
+                        is JsonPrimitive -> ans.contentOrNull
+                        is JsonArray -> ans.asStringList().joinToString(", ")
+                        else -> null
+                    }
+                }
+                ClarifyQuestion(
+                    qid = qid,
+                    question = text,
+                    choices = obj["choices"].asStringList(),
+                    multiSelect = obj["multi_select"].asBooleanOrNull() == true,
+                    lockedAnswer = locked,
+                )
+            }
+        }
 
         internal fun extractMessageContent(element: JsonElement?): String = when (element) {
             null -> ""

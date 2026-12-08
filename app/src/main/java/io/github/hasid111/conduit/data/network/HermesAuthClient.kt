@@ -161,6 +161,19 @@ class HermesAuthClient {
         }
     }
 
+    suspend fun postJson(baseUrl: String, path: String, jsonBody: String): String =
+        withContext(Dispatchers.IO) {
+            val req = baseRequestBuilder("$baseUrl$path")
+                .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("POST $path failed (HTTP ${resp.code})")
+                }
+                resp.body?.string().orEmpty()
+            }
+        }
+
     suspend fun patchJson(baseUrl: String, path: String, jsonBody: String): String =
         withContext(Dispatchers.IO) {
             val req = baseRequestBuilder("$baseUrl$path")
