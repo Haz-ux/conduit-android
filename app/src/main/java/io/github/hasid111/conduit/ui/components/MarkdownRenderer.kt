@@ -64,6 +64,8 @@ sealed interface MarkdownBlock {
     data class NumberedItem(val number: String, val text: String) : MarkdownBlock
     data class TaskItem(val checked: Boolean, val text: String) : MarkdownBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    data class MathBlock(val latex: String) : MarkdownBlock
+    data class HtmlPreview(val html: String, val title: String = "Interactive Preview") : MarkdownBlock
     data object Divider : MarkdownBlock
 }
 
@@ -105,7 +107,51 @@ object MarkdownParser {
                     i++
                 }
                 if (i < lines.size) i++ // skip closing fence
-                blocks += MarkdownBlock.CodeBlock(language = lang, code = codeLines.joinToString("\n"))
+                val body = codeLines.joinToString("\n")
+                if (lang.equals("html-preview", ignoreCase = true) || lang.equals("preview", ignoreCase = true)) {
+                    blocks += MarkdownBlock.HtmlPreview(html = body)
+                } else {
+                    blocks += MarkdownBlock.CodeBlock(language = lang, code = body)
+                }
+                continue
+            }
+
+            if (trimmed.startsWith(":::preview") || trimmed.startsWith("::preview")) {
+                val previewLines = mutableListOf<String>()
+                i++
+                while (i < lines.size && !lines[i].trim().startsWith(":::") && !lines[i].trim().startsWith("::")) {
+                    previewLines += lines[i]
+                    i++
+                }
+                if (i < lines.size) i++
+                if (previewLines.isNotEmpty()) {
+                    blocks += MarkdownBlock.HtmlPreview(html = previewLines.joinToString("\n"))
+                }
+                continue
+            }
+
+            if (trimmed.startsWith("$$") || trimmed == "\\[") {
+                val closing = if (trimmed == "\\[") "\\]" else "$$"
+                val singleLine = trimmed.startsWith("$$") && trimmed.length > 4 && trimmed.endsWith("$$")
+                if (singleLine) {
+                    blocks += MarkdownBlock.MathBlock(trimmed.removeSurrounding("$$").trim())
+                    i++
+                    continue
+                }
+                val mathLines = mutableListOf<String>()
+                val firstRemainder = trimmed.removePrefix("$$").removePrefix("\\[").trim()
+                if (firstRemainder.isNotEmpty()) mathLines += firstRemainder
+                i++
+                while (i < lines.size && !lines[i].trim().endsWith(closing)) {
+                    mathLines += lines[i]
+                    i++
+                }
+                if (i < lines.size) {
+                    val lastRemainder = lines[i].trim().removeSuffix(closing).trim()
+                    if (lastRemainder.isNotEmpty()) mathLines += lastRemainder
+                    i++
+                }
+                blocks += MarkdownBlock.MathBlock(mathLines.joinToString("\n").trim())
                 continue
             }
 
@@ -171,6 +217,10 @@ object MarkdownParser {
                 val next = lines[i].trim()
                 if (next.isEmpty() ||
                     next.startsWith("```") ||
+                    next.startsWith(":::preview") ||
+                    next.startsWith("::preview") ||
+                    next.startsWith("$$") ||
+                    next == "\\[" ||
                     next.startsWith(">") ||
                     DIVIDER_REGEX.matches(next) ||
                     HEADING_REGEX.matches(next) ||
@@ -230,10 +280,31 @@ fun MarkdownText(
                 }
 
                 is MarkdownBlock.CodeBlock -> {
-                    HighlightedCodeBlock(
-                        language = block.language,
-                        code = block.code,
-                    )
+                    when {
+                        block.language.equals("mermaid", ignoreCase = true) -> {
+                            MermaidDiagramCard(diagramSource = block.code)
+                        }
+
+                        block.language.equals("diff", ignoreCase = true) ||
+                            block.language.equals("patch", ignoreCase = true) -> {
+                            DiffBlockCard(diffText = block.code)
+                        }
+
+                        else -> {
+                            HighlightedCodeBlock(
+                                language = block.language,
+                                code = block.code,
+                            )
+                        }
+                    }
+                }
+
+                is MarkdownBlock.MathBlock -> {
+                    MathBlockCard(latex = block.latex)
+                }
+
+                is MarkdownBlock.HtmlPreview -> {
+                    HtmlPreviewCard(rawHtml = block.html, title = block.title)
                 }
 
                 is MarkdownBlock.BlockQuote -> {

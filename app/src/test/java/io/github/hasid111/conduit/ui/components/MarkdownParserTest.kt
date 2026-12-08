@@ -61,4 +61,21 @@ class MarkdownParserTest {
         assertEquals(listOf("Feature", "Status"), table.headers)
         assertEquals(listOf(listOf("Tables", "Done"), listOf("Steer", "Done")), table.rows)
     }
+
+    @Test
+    fun `parses display LaTeX math and interactive preview blocks`() {
+        val md = """
+            $$
+            E = mc^2
+            $$
+
+            :::preview
+            <h1>Hello Chart</h1>
+            :::
+        """.trimIndent()
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(2, blocks.size)
+        assertEquals(MarkdownBlock.MathBlock("E = mc^2"), blocks[0])
+        assertEquals(MarkdownBlock.HtmlPreview("<h1>Hello Chart</h1>"), blocks[1])
+    }
 }
