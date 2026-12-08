@@ -154,6 +154,12 @@ class ConduitRepository(
     @Volatile
     private var activeBaseUrl: String? = null
 
+    val workspace: WorkspaceRepository = WorkspaceRepository(
+        authClient = authClient,
+        gatewayClient = gatewayClient,
+        baseUrlProvider = { activeBaseUrl },
+    )
+
     init {
         scope.launch {
             gatewayClient.events.collect { event ->

@@ -27,7 +27,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +50,8 @@ import io.github.hasid111.conduit.BuildConfig
 import io.github.hasid111.conduit.data.local.ConduitPreferences
 import io.github.hasid111.conduit.data.network.GatewayConnectionState
 import io.github.hasid111.conduit.data.network.HostDiagnostics
+import io.github.hasid111.conduit.data.network.PluginCapabilitiesState
+import io.github.hasid111.conduit.data.network.PluginUpdateUiState
 import io.github.hasid111.conduit.service.ConduitListenerService
 import io.github.hasid111.conduit.ui.components.ConnectionStatusPill
 import io.github.hasid111.conduit.ui.theme.ConduitAccentPreset
@@ -69,6 +73,8 @@ fun SettingsPane(
     preferences: ConduitPreferences,
     connectionState: GatewayConnectionState,
     diagnostics: HostDiagnostics,
+    pluginCapabilities: PluginCapabilitiesState = PluginCapabilitiesState(),
+    pluginUpdateState: PluginUpdateUiState = PluginUpdateUiState.Idle,
     cachedSessionsCount: Int,
     cachedBotsCount: Int,
     onToggleBackgroundListener: (Boolean) -> Unit,
@@ -78,6 +84,8 @@ fun SettingsPane(
     onToggleAutoExpandThinking: (Boolean) -> Unit,
     onToggleAutoExpandTools: (Boolean) -> Unit,
     onReconnectNow: () -> Unit,
+    onRefreshPluginCapabilities: () -> Unit = {},
+    onRunPluginUpdate: (acceptScan: Boolean) -> Unit = {},
     onClearLocalCache: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
@@ -290,7 +298,103 @@ fun SettingsPane(
             }
         }
 
-        // 6. About & Diagnostics
+        // 6. Conduit Plugin & 1-Tap Updater
+        SettingsCard(title = "Conduit Plugin") {
+            val verText = when (pluginCapabilities.state) {
+                "reported" -> pluginCapabilities.loadedVersion ?: pluginCapabilities.version ?: "Installed"
+                "missing" -> "Not installed"
+                else -> "Unknown"
+            }
+            SettingsInfoRow("Plugin Status", verText)
+            if (pluginCapabilities.restartNeeded) {
+                Text(
+                    text = "Dashboard restart required to load the updated plugin version (${pluginCapabilities.version ?: "new"}).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warning,
+                )
+            }
+            if (pluginCapabilities.managedBy != null) {
+                SettingsInfoRow("Managed By", pluginCapabilities.managedBy)
+            }
+            if (pluginCapabilities.degraded.isNotEmpty()) {
+                Text(
+                    text = "Degraded: ${pluginCapabilities.degraded.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warning,
+                )
+            }
+
+            when (val u = pluginUpdateState) {
+                is PluginUpdateUiState.Updating -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
+                        Text(u.label, style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
+                    }
+                }
+                is PluginUpdateUiState.Updated -> {
+                    Text(
+                        text = "Updated Conduit plugin${u.version?.let { " to $it" } ?: ""}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.success,
+                    )
+                }
+                is PluginUpdateUiState.NeedsRestart -> {
+                    Text(
+                        text = u.detail ?: "Update installed. Restart your Hermes dashboard to finish loading.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warning,
+                    )
+                }
+                is PluginUpdateUiState.ScanHeld -> {
+                    Text(
+                        text = "Install scan flagged ${u.findings.size} caution finding(s): ${u.findings.take(2).joinToString("; ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warning,
+                    )
+                    OutlinedButton(
+                        onClick = { onRunPluginUpdate(true) },
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text("Update Anyway")
+                    }
+                }
+                is PluginUpdateUiState.Failed -> {
+                    Text(
+                        text = u.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.danger,
+                    )
+                }
+                PluginUpdateUiState.Idle -> Unit
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (pluginCapabilities.canSelfUpdate) {
+                    Button(
+                        onClick = { onRunPluginUpdate(false) },
+                        enabled = pluginUpdateState !is PluginUpdateUiState.Updating,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.bubbleTop,
+                            contentColor = palette.bubbleInk,
+                        ),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text("Update Plugin")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRefreshPluginCapabilities,
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text("Check Status")
+                }
+            }
+        }
+
+        // 7. About & Diagnostics
         SettingsCard(title = "About Conduit Android") {
             SettingsInfoRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             SettingsInfoRow("Package", BuildConfig.APPLICATION_ID)

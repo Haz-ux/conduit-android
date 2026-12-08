@@ -9,6 +9,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,6 +51,7 @@ enum class ConduitDestination(
 ) {
     Chats("Chats", Icons.Rounded.ChatBubbleOutline),
     Bots("Bots", Icons.Rounded.SmartToy),
+    Workspace("Workspace", Icons.Rounded.Widgets),
     NeedsYou("Needs you", Icons.Rounded.NotificationsActive),
     Settings("Settings", Icons.Rounded.Tune),
 }
@@ -86,6 +88,8 @@ fun ConduitAppShell(
     val modelProviders by repository.modelProviders.collectAsStateWithLifecycle()
     val activeChatMeta by repository.activeChatMeta.collectAsStateWithLifecycle()
     val hostDiagnostics by repository.hostDiagnostics.collectAsStateWithLifecycle()
+    val pluginCapabilities by repository.workspace.pluginCapabilities.collectAsStateWithLifecycle()
+    val pluginUpdateState by repository.workspace.pluginUpdateState.collectAsStateWithLifecycle()
 
     val listDetailNavigator = rememberListDetailPaneScaffoldNavigator<String>()
     val selectedKey = listDetailNavigator.currentDestination?.contentKey
@@ -141,7 +145,10 @@ fun ConduitAppShell(
                         onClick = {
                             currentDestination = dest
                             if (dest == ConduitDestination.Settings) {
-                                scope.launch { runCatching { repository.refreshHostDiagnostics() } }
+                                scope.launch {
+                                    runCatching { repository.refreshHostDiagnostics() }
+                                    runCatching { repository.workspace.refreshPluginCapabilities() }
+                                }
                             }
                             if (listDetailNavigator.scaffoldValue[ListDetailPaneScaffoldRole.List] == PaneAdaptedValue.Hidden) {
                                 scope.launch {
@@ -327,6 +334,21 @@ fun ConduitAppShell(
                                 },
                             )
 
+                            ConduitDestination.Workspace -> WorkspacePane(
+                                workspace = repository.workspace,
+                                botNames = bots.map { it.name },
+                                onOpenSession = { sessionId, title, profile ->
+                                    activeTitle = title
+                                    activeProfile = profile
+                                    scope.launch {
+                                        listDetailNavigator.navigateTo(
+                                            ListDetailPaneScaffoldRole.Detail,
+                                            sessionId,
+                                        )
+                                    }
+                                },
+                            )
+
                             ConduitDestination.NeedsYou -> NeedsYouPane(
                                 items = pendingNeedsYou,
                                 onApprove = { item, choice ->
@@ -346,6 +368,8 @@ fun ConduitAppShell(
                                 preferences = preferences,
                                 connectionState = connectionState,
                                 diagnostics = hostDiagnostics,
+                                pluginCapabilities = pluginCapabilities,
+                                pluginUpdateState = pluginUpdateState,
                                 cachedSessionsCount = activeSessions.size + archivedSessions.size,
                                 cachedBotsCount = bots.size,
                                 onToggleBackgroundListener = { enabled ->
@@ -368,6 +392,12 @@ fun ConduitAppShell(
                                 },
                                 onReconnectNow = {
                                     scope.launch { runCatching { repository.reconnectFromSaved() } }
+                                },
+                                onRefreshPluginCapabilities = {
+                                    scope.launch { runCatching { repository.workspace.refreshPluginCapabilities() } }
+                                },
+                                onRunPluginUpdate = { acceptScan ->
+                                    scope.launch { runCatching { repository.workspace.runPluginSelfUpdate(acceptScan) } }
                                 },
                                 onClearLocalCache = {
                                     scope.launch { runCatching { repository.clearLocalCache() } }

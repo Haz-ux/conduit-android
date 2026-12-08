@@ -187,6 +187,19 @@ class HermesAuthClient {
             }
         }
 
+    suspend fun putJson(baseUrl: String, path: String, jsonBody: String): String =
+        withContext(Dispatchers.IO) {
+            val req = baseRequestBuilder("$baseUrl$path")
+                .put(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("PUT $path failed (HTTP ${resp.code})")
+                }
+                resp.body?.string().orEmpty()
+            }
+        }
+
     suspend fun delete(baseUrl: String, path: String): String =
         withContext(Dispatchers.IO) {
             val req = baseRequestBuilder("$baseUrl$path")
