@@ -2,20 +2,20 @@
 
 An unofficial, native **Kotlin + Jetpack Compose** Android phone and tablet client for [Hermes Agent](https://github.com/NousResearch/hermes-agent), inspired by and protocol-compatible with [Hermes Conduit](https://github.com/kaishi00/hermes-conduit) and [Conduit for Desktop](https://github.com/kaishi00/hermes-conduit-desktop) by [`kaishi00`](https://github.com/kaishi00).
 
-## Highlights
+## Highlights (`v0.1.0`)
 
 - **Phone, Tablet & Foldable Adaptive UI:** Material 3 Adaptive `NavigationSuiteScaffold` + `NavigableListDetailPaneScaffold` (bottom bar + single pane on phones; navigation rail + two-pane split on tablets and foldables).
-- **Conduit Visual Language:** Mirrors Conduit's dark (`#0B0D12`) and light (`#F0F2FA`) living ambient canvases, warm gold user bubbles, editorial assistant prose, squircle bot avatars, and all 6 accent presets.
-- **Direct Tailscale & LAN Connectivity:** Connects directly to `hermes dashboard` (default port `9119`) over Tailscale or LAN with No Auth, Password, or Session Token authentication stored via Android Keystore AES-256-GCM.
-- **Zero-Relay Background Notifications:** Opt-in Android Foreground Service holding a direct WebSocket connection to your Hermes host for instant "Needs You" approval/question alerts and finished reply notifications.
-- **Lightweight Room Cache:** Caches recent sessions, messages, and bot profiles locally for instant startup and brief Wi-Fi/Tailscale transitions while Hermes remains the source of truth.
+- **Conduit Visual Language:** Mirrors Conduit's dark (`#0B0D12`) and light (`#F0F2FA`) living ambient canvases, warm gold user bubbles, editorial assistant prose, squircle bot avatars, all 6 accent presets, and the animated 60fps 3D `thinking-orbs` indicator.
+- **Core Chat & Media:** Streaming replies with Markdown & syntax-highlighted code blocks (+ 1-tap Copy), collapsible thinking & tool steps, in-chat AI model & reasoning effort switcher, photo/camera/file attachments, Conduit photo mosaics with full-screen lightbox, server-side search with highlighted snippets, and Pin/Rename/Archive/Delete actions.
+- **Bots, Group Chats & Needs You:** Bot profiles with custom avatars, 2–6 bot Group Rooms (`groups.*`), command approvals, multi-question Clarify forms, and automatic cross-profile `conduit_push/waiting` polling when `hermes-conduit-notifier` is installed.
+- **Direct Tailscale & LAN Connectivity:** Connects directly to `hermes dashboard` (default port `9119`) with No Auth, Password, or Session Token stored via Android Keystore AES-256-GCM, plus an opt-in Android Foreground Service for zero-relay background notifications.
 - **Target Platform:** Android 12 (API 31)+.
 
-## Build & Download APKs (GitHub Actions)
+## Download & Install
 
-Every push to `main` and pull request runs unit tests and produces a debug APK artifact in **Actions → Android CI & APK Build**. Pushing a version tag (e.g. `v0.1.0`) publishes an installable APK directly to **GitHub Releases**.
+Grab the latest APK from [**GitHub Releases**](https://github.com/hasid111/conduit-android/releases) (or the latest build artifact in **Actions → Android CI & APK Build**).
 
-Optional repository secrets for signed Release APKs on tags:
+Optional repository secrets for signed Release APKs on version tags:
 - `KEYSTORE_BASE64` — Base64-encoded `.jks` release keystore
 - `KEYSTORE_PASSWORD`
 - `KEY_ALIAS`
@@ -29,9 +29,17 @@ Optional repository secrets for signed Release APKs on tags:
 
 ## Roadmap
 
-- **Phase 1 (Complete):** Project scaffold, protocol/design docs, Hermes auth & JSON-RPC WebSocket client, Room cache, Android Keystore credential store, adaptive Phone/Tablet UI shell, opt-in background listener service, unit tests, and GitHub Actions CI.
-- **Phase 2 (Complete):** Rich Markdown & syntax-highlighted code renderer, photo/camera/file attachment picker & upload (`image.attach_bytes`, `file.attach`), photo mosaics & lightbox, server-side chat search (`/api/sessions/search`), and chat Pin/Rename/Archive/Delete actions.
-- **Phase 3 (Complete):** Group Chats (`groups.*` room creation, live logs, `@handle` messaging, stop & approvals), multi-question Clarify forms (single/multi-select, custom answers, skip), optional `conduit_push/waiting` cross-profile polling, and custom bot avatars (`profiles.get_asset`).
+### `v0.1.0` — Core Conduit Baseline (Released)
+- [x] **Phase 1:** Native Kotlin + Compose scaffold, Hermes auth & JSON-RPC 2.0 WebSocket client (Classic + Canonical), Room local cache, Android Keystore credentials, adaptive Phone/Tablet UI shell, opt-in background Foreground Service listener, unit tests, and GitHub Actions CI.
+- [x] **Phase 2:** Rich Markdown & syntax-highlighted code blocks (+ Copy), photo/camera/file attachments & Conduit photo mosaics + lightbox, server-side chat search (`/api/sessions/search`), and chat Pin/Rename/Archive/Delete actions.
+- [x] **Phase 3:** Group Chats (`groups.*`), multi-question Clarify forms, optional `conduit_push/waiting` cross-profile polling, custom bot avatars, in-chat AI model & reasoning switcher, verbose Settings menu, and animated 3D `ThinkingOrb`.
+
+### `v0.2.0` — Full Conduit Feature Parity Roadmap (In Order)
+- [ ] **Phase 4 — Everyday Chat Power Features:** Message row actions (Copy, Share, Read Reply Aloud TTS, reply speed & prompt-cache metrics), per-chat composer drafts, Slash command & `@bot` mention autocomplete, mid-turn Steer/Redirect/Queue, YOLO mode & working folder (`cwd`), Context Ring & Compress Now, plus Markdown tables, LaTeX math, Mermaid diagrams, Diff/Review cards, and interactive `::preview` HTML cards.
+- [ ] **Phase 5 — Bot Management:** Create, edit, and delete bots (name, model, default reasoning, description, pin/hide, categories, and custom avatar upload).
+- [ ] **Phase 6 — Workspace, Automation & Productivity Tabs:** Tasks (Kanban board), Scheduled Jobs (Cron) & Inbox deliveries, Pulse briefings feed, Artifacts & Workspace/Chat Folder browser, and 1-tap Conduit Plugin updater in Settings.
+- [ ] **Phase 7 — Voice & Live Calls:** Composer mic dictation, voice messages, and real-time Live Voice calls (Gemini Live / Qwen Live / GPT-Live / Local Live via Conduit plugin) with audio level bars, speaker/mute, barge-in, and mid-call photo sharing.
+- [ ] **Phase 8 — Android-Native & Multi-Host Extras:** Android Home Screen Widgets (Glance), Shared Browser (in-app WebView with bot guard), Multi-Host switching, QR pairing with iPhone/Desktop, Cloudflare Access / proxy headers & OIDC/PKCE auth, Vault prompts, and Tablet/Foldable dual-chat ("Open Beside") + custom tab order.
 
 ## License & Attribution
 
