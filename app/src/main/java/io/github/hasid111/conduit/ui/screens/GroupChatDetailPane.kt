@@ -53,6 +53,8 @@ import io.github.hasid111.conduit.data.network.GroupPendingApproval
 import io.github.hasid111.conduit.data.network.GroupRoomDetailState
 import io.github.hasid111.conduit.ui.components.BotSquircleAvatar
 import io.github.hasid111.conduit.ui.components.MarkdownText
+import io.github.hasid111.conduit.ui.components.ThinkingOrb
+import io.github.hasid111.conduit.ui.components.ThinkingOrbMode
 import io.github.hasid111.conduit.ui.theme.ConduitCodeTextStyle
 import io.github.hasid111.conduit.ui.theme.ConduitRadii
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
@@ -155,12 +157,18 @@ fun GroupChatDetailPane(
         }
 
         if (roomState.activeMemberNames.isNotEmpty()) {
-            Text(
-                text = "Working: ${roomState.activeMemberNames.joinToString(", ")}…",
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.working,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+            ) {
+                ThinkingOrb(mode = ThinkingOrbMode.Working, size = 20.dp)
+                Text(
+                    text = "Working: ${roomState.activeMemberNames.joinToString(", ")}…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.working,
+                )
+            }
         }
 
         // Room transcript

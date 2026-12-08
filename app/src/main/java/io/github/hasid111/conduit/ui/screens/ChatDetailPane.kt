@@ -95,6 +95,8 @@ import io.github.hasid111.conduit.ui.components.BotSquircleAvatar
 import io.github.hasid111.conduit.ui.components.ConduitPhotoMosaic
 import io.github.hasid111.conduit.ui.components.FileAttachmentChips
 import io.github.hasid111.conduit.ui.components.MarkdownText
+import io.github.hasid111.conduit.ui.components.ThinkingOrb
+import io.github.hasid111.conduit.ui.components.ThinkingOrbMode
 import io.github.hasid111.conduit.ui.theme.ConduitCodeTextStyle
 import io.github.hasid111.conduit.ui.theme.ConduitRadii
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
@@ -347,13 +349,6 @@ fun ChatDetailPane(
                                     initiallyExpanded = autoExpandTools,
                                 )
                             }
-                            streamingTurn.waitStatusLine?.takeIf { it.isNotBlank() }?.let { waitLine ->
-                                Text(
-                                    text = waitLine,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.working,
-                                )
-                            }
                             if (streamingTurn.assistantBuffer.isNotBlank()) {
                                 AssistantEditorialMessage(
                                     botName = profileName ?: "Hermes",
@@ -361,6 +356,38 @@ fun ChatDetailPane(
                                     reasoning = null,
                                     autoExpandThinking = autoExpandThinking,
                                     loadImageBytes = loadImageBytes,
+                                )
+                            }
+                            // Animated Conduit ThinkingOrb status row while prompted / streaming
+                            val activeTool = streamingTurn.activeToolName
+                            val orbMode = when {
+                                activeTool != null && (
+                                    activeTool.contains("search", ignoreCase = true) ||
+                                        activeTool.contains("web", ignoreCase = true) ||
+                                        activeTool.contains("browse", ignoreCase = true)
+                                    ) -> ThinkingOrbMode.Searching
+                                activeTool != null -> ThinkingOrbMode.Braid
+                                streamingTurn.reasoningBuffer.isNotBlank() && streamingTurn.assistantBuffer.isBlank() ->
+                                    ThinkingOrbMode.Reasoning
+                                else -> ThinkingOrbMode.Working
+                            }
+                            val statusLabel = streamingTurn.waitStatusLine?.takeIf { it.isNotBlank() }
+                                ?: when {
+                                    activeTool != null -> "Running $activeTool…"
+                                    streamingTurn.reasoningBuffer.isNotBlank() && streamingTurn.assistantBuffer.isBlank() -> "Thinking…"
+                                    streamingTurn.assistantBuffer.isNotBlank() -> "Writing…"
+                                    else -> "${profileName ?: "Hermes"} is thinking…"
+                                }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(top = 4.dp),
+                            ) {
+                                ThinkingOrb(mode = orbMode, size = 24.dp)
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.working,
                                 )
                             }
                         }
@@ -925,12 +952,16 @@ private fun ThinkingAccordionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Psychology,
-                contentDescription = null,
-                tint = if (isLive) palette.working else palette.textTertiary,
-                modifier = Modifier.size(18.dp),
-            )
+            if (isLive) {
+                ThinkingOrb(mode = ThinkingOrbMode.Reasoning, size = 20.dp)
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Psychology,
+                    contentDescription = null,
+                    tint = palette.textTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             Text(
                 text = if (isLive) "Thinking…" else "Thought process",
                 style = MaterialTheme.typography.labelLarge,
@@ -987,12 +1018,16 @@ private fun ToolStepCard(
                     .background(badgeColor.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Build,
-                    contentDescription = null,
-                    tint = badgeColor,
-                    modifier = Modifier.size(15.dp),
-                )
+                if (isRunning) {
+                    ThinkingOrb(mode = ThinkingOrbMode.Braid, size = 20.dp)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Build,
+                        contentDescription = null,
+                        tint = badgeColor,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
             }
             Text(
                 text = toolName,
