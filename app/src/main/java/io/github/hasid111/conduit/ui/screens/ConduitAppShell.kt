@@ -1,7 +1,9 @@
 package io.github.hasid111.conduit.ui.screens
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -11,6 +13,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
 import androidx.compose.material3.adaptive.layout.PaneAdaptedValue
@@ -18,6 +21,8 @@ import androidx.compose.material3.adaptive.navigation.NavigableListDetailPaneSca
 import androidx.compose.material3.adaptive.navigation.rememberListDetailPaneScaffoldNavigator
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hasid111.conduit.data.local.ConduitPreferences
 import io.github.hasid111.conduit.data.repository.ConduitRepository
@@ -113,8 +119,19 @@ fun ConduitAppShell(
         navigationDrawerContainerColor = palette.railSurface,
     )
 
+    val adaptiveInfo = currentWindowAdaptiveInfo()
+    val defaultLayoutType = NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(adaptiveInfo)
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val layoutType = if (defaultLayoutType == NavigationSuiteType.NavigationBar && isImeVisible) {
+        NavigationSuiteType.None
+    } else {
+        defaultLayoutType
+    }
+    val hasBottomNavBar = layoutType == NavigationSuiteType.NavigationBar
+
     LivingCanvas {
         NavigationSuiteScaffold(
+            layoutType = layoutType,
             containerColor = Color.Transparent,
             navigationSuiteColors = navColors,
             navigationSuiteItems = {
@@ -369,6 +386,7 @@ fun ConduitAppShell(
                             GroupChatDetailPane(
                                 roomState = currentRoomState,
                                 showBackButton = listDetailNavigator.canNavigateBack(),
+                                hasBottomNavBar = hasBottomNavBar,
                                 loadAvatarBytes = { profile -> repository.loadBotAvatarBytes(profile) },
                                 onBack = { scope.launch { listDetailNavigator.navigateBack() } },
                                 onRefresh = {
@@ -419,6 +437,7 @@ fun ConduitAppShell(
                                 autoExpandTools = preferences.autoExpandTools,
                                 errorBanner = chatError,
                                 showBackButton = listDetailNavigator.canNavigateBack(),
+                                hasBottomNavBar = hasBottomNavBar,
                                 loadImageBytes = { path -> repository.loadHostImageBytes(path, profile = activeProfile) },
                                 onDraftChanged = { text -> repository.saveDraft(draftKey, text) },
                                 onNewChatRequested = {
