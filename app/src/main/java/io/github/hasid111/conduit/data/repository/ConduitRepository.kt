@@ -518,6 +518,160 @@ class ConduitRepository(
         dao.upsertBots(entities)
     }
 
+    suspend fun createBot(
+        slugName: String,
+        displayName: String,
+        description: String,
+        model: String? = null,
+        provider: String? = null,
+        avatarDataUrl: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val cleanSlug = slugName.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "-")
+            .trim('-').ifBlank { "bot-${System.currentTimeMillis() % 10000}" }
+
+        val createParams = buildJsonObject {
+            put("name", cleanSlug)
+            if (description.isNotBlank()) put("description", description.trim())
+            if (!model.isNullOrBlank()) put("model", model)
+            if (!provider.isNullOrBlank()) put("provider", provider)
+        }
+        gatewayClient.rpc("profiles.create", createParams)
+
+        if (!avatarDataUrl.isNullOrBlank()) {
+            runCatching {
+                gatewayClient.rpc(
+                    "profiles.set_asset",
+                    buildJsonObject {
+                        put("name", cleanSlug)
+                        put("asset", "avatar")
+                        put("data", avatarDataUrl)
+                    },
+                )
+            }
+            botAvatarCache.remove(cleanSlug)
+            missingBotAvatars.remove(cleanSlug)
+        }
+
+        if (displayName.isNotBlank() && displayName.trim() != cleanSlug) {
+            runCatching {
+                gatewayClient.rpc(
+                    "profiles.configure",
+                    buildJsonObject {
+                        put("name", cleanSlug)
+                        put(
+                            "ui_meta",
+                            buildJsonObject {
+                                put(
+                                    "hermes-bots",
+                                    buildJsonObject { put("title", displayName.trim()) },
+                                )
+                            },
+                        )
+                    },
+                )
+            }
+        }
+        refreshBots()
+    }
+
+    suspend fun updateBot(
+        botName: String,
+        displayName: String,
+        description: String,
+        model: String? = null,
+        provider: String? = null,
+        avatarDataUrl: String? = null,
+        removeAvatar: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        if (!avatarDataUrl.isNullOrBlank()) {
+            gatewayClient.rpc(
+                "profiles.set_asset",
+                buildJsonObject {
+                    put("name", botName)
+                    put("asset", "avatar")
+                    put("data", avatarDataUrl)
+                },
+            )
+            botAvatarCache.remove(botName)
+            missingBotAvatars.remove(botName)
+        } else if (removeAvatar) {
+            runCatching {
+                gatewayClient.rpc(
+                    "profiles.delete_asset",
+                    buildJsonObject {
+                        put("name", botName)
+                        put("asset", "avatar")
+                    },
+                )
+            }
+            botAvatarCache.remove(botName)
+            missingBotAvatars += botName
+        }
+
+        val configParams = buildJsonObject {
+            put("name", botName)
+            put("description", description.trim())
+            if (!model.isNullOrBlank()) put("model", model)
+            if (!provider.isNullOrBlank()) put("provider", provider)
+            if (displayName.isNotBlank()) {
+                put(
+                    "ui_meta",
+                    buildJsonObject {
+                        put(
+                            "hermes-bots",
+                            buildJsonObject { put("title", displayName.trim()) },
+                        )
+                    },
+                )
+            }
+        }
+        gatewayClient.rpc("profiles.configure", configParams)
+        refreshBots()
+    }
+
+    suspend fun duplicateBot(bot: BotProfileEntity) = withContext(Dispatchers.IO) {
+        val copyName = "${bot.name}-${(System.currentTimeMillis() % 1000)}"
+        gatewayClient.rpc(
+            "profiles.create",
+            buildJsonObject {
+                put("name", copyName)
+                put("clone_from", bot.name)
+                if (bot.description.isNotBlank()) put("description", bot.description)
+            },
+        )
+        runCatching {
+            val asset = gatewayClient.rpc(
+                "profiles.get_asset",
+                buildJsonObject {
+                    put("name", bot.name)
+                    put("asset", "avatar")
+                },
+            ) as? JsonObject
+            val data = asset?.get("data").asStringOrNull()
+            if (asset?.get("found").asBooleanOrNull() == true && !data.isNullOrBlank()) {
+                gatewayClient.rpc(
+                    "profiles.set_asset",
+                    buildJsonObject {
+                        put("name", copyName)
+                        put("asset", "avatar")
+                        put("data", data)
+                    },
+                )
+            }
+        }
+        refreshBots()
+    }
+
+    suspend fun deleteBot(botName: String) = withContext(Dispatchers.IO) {
+        gatewayClient.rpc(
+            "profiles.delete",
+            buildJsonObject { put("name", botName) },
+        )
+        botAvatarCache.remove(botName)
+        missingBotAvatars.remove(botName)
+        refreshBots()
+    }
+
     suspend fun openSession(sessionId: String, profile: String? = null) = withContext(Dispatchers.IO) {
         val params = buildJsonObject {
             put("session_id", sessionId)

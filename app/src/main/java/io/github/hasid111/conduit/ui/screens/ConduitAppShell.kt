@@ -230,6 +230,7 @@ fun ConduitAppShell(
                                 bots = bots,
                                 groupsSupported = groupsSupported,
                                 groupRooms = groupRooms,
+                                modelProviders = modelProviders,
                                 loadAvatarBytes = { profile -> repository.loadBotAvatarBytes(profile) },
                                 onSelectBot = { bot ->
                                     activeTitle = bot.displayName
@@ -240,6 +241,49 @@ fun ConduitAppShell(
                                             ListDetailPaneScaffoldRole.Detail,
                                             targetKey,
                                         )
+                                    }
+                                },
+                                onCreateBot = { slug, displayName, desc, model, provider, avatarDataUrl ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.createBot(
+                                                slugName = slug,
+                                                displayName = displayName,
+                                                description = desc,
+                                                model = model,
+                                                provider = provider,
+                                                avatarDataUrl = avatarDataUrl,
+                                            )
+                                        }.onFailure { err ->
+                                            chatError = err.message ?: "Failed to create bot"
+                                        }
+                                    }
+                                },
+                                onUpdateBot = { botName, displayName, desc, model, provider, avatarDataUrl, removeAvatar ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.updateBot(
+                                                botName = botName,
+                                                displayName = displayName,
+                                                description = desc,
+                                                model = model,
+                                                provider = provider,
+                                                avatarDataUrl = avatarDataUrl,
+                                                removeAvatar = removeAvatar,
+                                            )
+                                        }.onFailure { err ->
+                                            chatError = err.message ?: "Failed to update bot"
+                                        }
+                                    }
+                                },
+                                onDuplicateBot = { bot ->
+                                    scope.launch {
+                                        runCatching { repository.duplicateBot(bot) }
+                                    }
+                                },
+                                onDeleteBot = { bot ->
+                                    scope.launch {
+                                        runCatching { repository.deleteBot(bot.name) }
                                     }
                                 },
                                 onSelectGroupRoom = { room ->
