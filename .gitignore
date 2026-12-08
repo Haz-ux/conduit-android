@@ -22,6 +22,7 @@
 # Release signing secrets (never commit!)
 *.jks
 *.keystore
+!app/debug.keystore
 keystore.properties
 signing.properties
 

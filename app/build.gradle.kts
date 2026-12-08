@@ -26,6 +26,15 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            val sharedDebugKeystore = file("debug.keystore")
+            if (sharedDebugKeystore.exists()) {
+                storeFile = sharedDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         val keystorePath = System.getenv("KEYSTORE_PATH").orEmpty()
         if (keystorePath.isNotBlank() && file(keystorePath).exists()) {
             create("release") {
