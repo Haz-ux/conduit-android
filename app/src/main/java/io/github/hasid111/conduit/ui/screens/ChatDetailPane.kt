@@ -1,6 +1,11 @@
 package io.github.hasid111.conduit.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,10 +42,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Compress
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.InsertDriveFile
@@ -48,7 +56,10 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,11 +70,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -112,11 +126,22 @@ private val REASONING_LEVELS = listOf(
     "max" to "Max",
 )
 
+private val SLASH_COMMANDS = listOf(
+    "/new" to "Start a fresh chat",
+    "/compress" to "Compress conversation context now",
+    "/model" to "Open AI model & reasoning picker",
+    "/yolo" to "Toggle YOLO approval bypass mode",
+    "/stop" to "Stop the current reply",
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatDetailPane(
+    sessionKey: String,
+    initialDraft: String,
     title: String,
     profileName: String?,
+    botHandles: List<String>,
     messages: List<ChatMessageEntity>,
     streamingTurn: StreamingTurnState?,
     chatMeta: ActiveChatMeta,
@@ -127,11 +152,16 @@ fun ChatDetailPane(
     errorBanner: String?,
     showBackButton: Boolean,
     loadImageBytes: suspend (String) -> ByteArray?,
+    onDraftChanged: (String) -> Unit,
+    onNewChatRequested: () -> Unit,
     onBack: () -> Unit,
     onDismissError: () -> Unit,
     onRefreshModels: () -> Unit,
     onSelectModel: suspend (model: String, provider: String, confirmed: Boolean) -> String?,
     onSelectReasoning: (String) -> Unit,
+    onToggleYolo: (Boolean) -> Unit,
+    onCompressNow: (String?) -> Unit,
+    onSteerMessage: (String) -> Unit,
     onSendMessage: (String, List<PreparedAttachmentUpload>) -> Unit,
     onStopStreaming: () -> Unit,
     modifier: Modifier = Modifier,
@@ -140,13 +170,29 @@ fun ChatDetailPane(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var draft by remember { mutableStateOf("") }
+    var draft by remember(sessionKey) { mutableStateOf(initialDraft) }
     var pendingAttachments by remember { mutableStateOf<List<PendingAttachment>>(emptyList()) }
     var isPreparingSend by remember { mutableStateOf(false) }
+    var isCompressing by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var pendingModelConfirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+
+    val tts = remember {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context.applicationContext) { /* ready */ }
+        engine
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                tts.stop()
+                tts.shutdown()
+            }
+        }
+    }
 
     val listState = rememberLazyListState()
     val isRunning = streamingTurn?.isRunning == true
@@ -251,15 +297,47 @@ fun ChatDetailPane(
 
             Spacer(Modifier.weight(1f))
 
-            // Tappable AI Model & Reasoning chip
+            if (chatMeta.yolo) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFFD9822B).copy(alpha = 0.20f))
+                        .border(1.dp, Color(0xFFD9822B).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .clickable { showModelSheet = true }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = "YOLO mode active",
+                        tint = Color(0xFFD9822B),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "YOLO",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD9822B),
+                    )
+                }
+            }
+
+            // Tappable AI Model, Reasoning & Context chip
             val shortModel = chatMeta.model
                 ?.substringAfterLast('/')
                 ?.takeIf { it.isNotBlank() }
                 ?: "Model"
-            val chipLabel = if (!chatMeta.reasoning.isNullOrBlank() && chatMeta.reasoning != "none") {
-                "$shortModel · ${chatMeta.reasoning}"
-            } else {
-                shortModel
+            val chipLabel = buildString {
+                append(shortModel)
+                if (!chatMeta.reasoning.isNullOrBlank() && chatMeta.reasoning != "none") {
+                    append(" · ")
+                    append(chatMeta.reasoning)
+                }
+                chatMeta.contextPercent?.let { pct ->
+                    append(" · ")
+                    append(pct)
+                    append("%")
+                }
             }
             Row(
                 modifier = Modifier
@@ -322,11 +400,25 @@ fun ChatDetailPane(
                         )
 
                         else -> AssistantEditorialMessage(
+                            messageId = msg.id,
                             botName = profileName ?: "Hermes",
                             rawContent = msg.content,
                             reasoning = msg.reasoning,
                             autoExpandThinking = autoExpandThinking,
+                            isSpeaking = speakingMessageId == msg.id,
+                            showActions = true,
                             loadImageBytes = loadImageBytes,
+                            onToggleSpeak = { plainText ->
+                                if (speakingMessageId == msg.id) {
+                                    runCatching { tts.stop() }
+                                    speakingMessageId = null
+                                } else {
+                                    speakingMessageId = msg.id
+                                    runCatching {
+                                        tts.speak(plainText, TextToSpeech.QUEUE_FLUSH, null, msg.id)
+                                    }
+                                }
+                            },
                         )
                     }
                 }
@@ -351,11 +443,15 @@ fun ChatDetailPane(
                             }
                             if (streamingTurn.assistantBuffer.isNotBlank()) {
                                 AssistantEditorialMessage(
+                                    messageId = "live",
                                     botName = profileName ?: "Hermes",
                                     rawContent = streamingTurn.assistantBuffer,
                                     reasoning = null,
                                     autoExpandThinking = autoExpandThinking,
+                                    isSpeaking = false,
+                                    showActions = false,
                                     loadImageBytes = loadImageBytes,
+                                    onToggleSpeak = {},
                                 )
                             }
                             // Animated Conduit ThinkingOrb status row while prompted / streaming
@@ -492,6 +588,104 @@ fun ChatDetailPane(
             }
         }
 
+        // Slash command & @bot mention autocomplete strip
+        val trimmedDraft = draft.trimStart()
+        val slashMatches = remember(trimmedDraft) {
+            if (trimmedDraft.startsWith("/") && !trimmedDraft.contains(" ")) {
+                SLASH_COMMANDS.filter { it.first.startsWith(trimmedDraft, ignoreCase = true) }
+            } else {
+                emptyList()
+            }
+        }
+        val mentionToken = remember(draft) {
+            val lastWord = draft.substringAfterLast(' ', draft)
+            if (lastWord.startsWith("@") && lastWord.length >= 1) lastWord.drop(1) else null
+        }
+        val mentionMatches = remember(mentionToken, botHandles) {
+            if (mentionToken != null) {
+                botHandles.filter { it.contains(mentionToken, ignoreCase = true) }.take(6)
+            } else {
+                emptyList()
+            }
+        }
+
+        if (slashMatches.isNotEmpty() || mentionMatches.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(slashMatches, key = { it.first }) { (cmd, desc) ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.glassStrong)
+                            .border(1.dp, palette.accentBorder, RoundedCornerShape(12.dp))
+                            .clickable {
+                                when (cmd) {
+                                    "/new" -> {
+                                        draft = ""
+                                        onDraftChanged("")
+                                        onNewChatRequested()
+                                    }
+
+                                    "/model" -> {
+                                        draft = ""
+                                        onDraftChanged("")
+                                        onRefreshModels()
+                                        showModelSheet = true
+                                    }
+
+                                    "/yolo" -> {
+                                        draft = ""
+                                        onDraftChanged("")
+                                        onToggleYolo(!chatMeta.yolo)
+                                    }
+
+                                    "/stop" -> {
+                                        draft = ""
+                                        onDraftChanged("")
+                                        onStopStreaming()
+                                    }
+
+                                    "/compress" -> {
+                                        draft = ""
+                                        onDraftChanged("")
+                                        isCompressing = true
+                                        onCompressNow(null)
+                                        isCompressing = false
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(cmd, style = MaterialTheme.typography.labelLarge, color = palette.accent)
+                        Text(desc, style = MaterialTheme.typography.bodySmall, color = palette.textTertiary)
+                    }
+                }
+                items(mentionMatches, key = { "m-$it" }) { handle ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.glassStrong)
+                            .border(1.dp, palette.lineStrong, RoundedCornerShape(999.dp))
+                            .clickable {
+                                val prefix = draft.substringBeforeLast('@', "")
+                                val next = "$prefix@$handle "
+                                draft = next
+                                onDraftChanged(next)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("@$handle", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                    }
+                }
+            }
+        }
+
         // Floating capsule composer bar (26.dp continuous radius)
         Box(
             modifier = Modifier
@@ -527,14 +721,17 @@ fun ChatDetailPane(
                 ) {
                     if (draft.isEmpty()) {
                         Text(
-                            text = "Message ${profileName ?: "Hermes"}…",
+                            text = if (isRunning) "Type to steer ${profileName ?: "Hermes"}…" else "Message ${profileName ?: "Hermes"}…",
                             style = MaterialTheme.typography.bodyLarge,
                             color = palette.textQuaternary,
                         )
                     }
                     BasicTextField(
                         value = draft,
-                        onValueChange = { draft = it },
+                        onValueChange = {
+                            draft = it
+                            onDraftChanged(it)
+                        },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.textPrimary),
                         cursorBrush = SolidColor(palette.accent),
                         maxLines = 6,
@@ -543,6 +740,27 @@ fun ChatDetailPane(
                 }
 
                 if (isRunning) {
+                    if (draft.isNotBlank()) {
+                        IconButton(
+                            onClick = {
+                                val steerText = draft.trim()
+                                draft = ""
+                                onDraftChanged("")
+                                onSteerMessage(steerText)
+                            },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(palette.working),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowUpward,
+                                contentDescription = "Steer active turn",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onStopStreaming,
                         modifier = Modifier
@@ -563,8 +781,35 @@ fun ChatDetailPane(
                         onClick = {
                             val toSend = draft.trim()
                             val toAttach = pendingAttachments
+                            if (toSend == "/new") {
+                                draft = ""
+                                onDraftChanged("")
+                                onNewChatRequested()
+                                return@IconButton
+                            }
+                            if (toSend.startsWith("/compress")) {
+                                val focus = toSend.removePrefix("/compress").trim().takeIf { it.isNotEmpty() }
+                                draft = ""
+                                onDraftChanged("")
+                                onCompressNow(focus)
+                                return@IconButton
+                            }
+                            if (toSend == "/model") {
+                                draft = ""
+                                onDraftChanged("")
+                                onRefreshModels()
+                                showModelSheet = true
+                                return@IconButton
+                            }
+                            if (toSend == "/yolo") {
+                                draft = ""
+                                onDraftChanged("")
+                                onToggleYolo(!chatMeta.yolo)
+                                return@IconButton
+                            }
                             if (toSend.isNotEmpty() || toAttach.isNotEmpty()) {
                                 draft = ""
+                                onDraftChanged("")
                                 pendingAttachments = emptyList()
                                 scope.launch {
                                     isPreparingSend = true
@@ -652,6 +897,61 @@ fun ChatDetailPane(
                             onClick = { onSelectReasoning(level) },
                             label = { Text(label) },
                         )
+                    }
+                }
+
+                HorizontalDivider(color = palette.line)
+
+                // YOLO Mode & Context Compression Controls
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "YOLO Mode",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "Auto-approve commands in this chat without prompting.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textTertiary,
+                        )
+                    }
+                    Switch(
+                        checked = chatMeta.yolo,
+                        onCheckedChange = onToggleYolo,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = chatMeta.contextPercent?.let { "Context window: $it% used" }
+                            ?: "Context window compression",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            showModelSheet = false
+                            onCompressNow(null)
+                        },
+                        enabled = !isCompressing && chatMeta.sessionId != null,
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Compress,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Compress Now")
                     }
                 }
 
@@ -875,14 +1175,27 @@ private fun UserMessageBubble(
 
 @Composable
 private fun AssistantEditorialMessage(
+    messageId: String,
     botName: String,
     rawContent: String,
     reasoning: String?,
     autoExpandThinking: Boolean,
+    isSpeaking: Boolean,
+    showActions: Boolean,
     loadImageBytes: suspend (String) -> ByteArray?,
+    onToggleSpeak: (String) -> Unit,
 ) {
     val palette = LocalConduitPalette.current
+    val context = LocalContext.current
     val extracted = remember(rawContent) { MediaExtractor.extract(rawContent) }
+    var copied by remember(messageId) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1500)
+            copied = false
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -924,6 +1237,89 @@ private fun AssistantEditorialMessage(
 
         if (extracted.filePaths.isNotEmpty()) {
             FileAttachmentChips(filePaths = extracted.filePaths)
+        }
+
+        if (showActions && extracted.cleanedText.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Hermes Reply", extracted.cleanedText))
+                            copied = true
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy reply",
+                        tint = if (copied) palette.success else palette.textQuaternary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (copied) palette.success else palette.textQuaternary,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, extracted.cleanedText)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(sendIntent, "Share reply"))
+                            }
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Share reply",
+                        tint = palette.textQuaternary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Share",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textQuaternary,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onToggleSpeak(extracted.cleanedText) }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isSpeaking) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                        contentDescription = if (isSpeaking) "Stop reading" else "Read aloud",
+                        tint = if (isSpeaking) palette.accent else palette.textQuaternary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (isSpeaking) "Stop" else "Read",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSpeaking) palette.accent else palette.textQuaternary,
+                    )
+                }
+            }
         }
     }
 }

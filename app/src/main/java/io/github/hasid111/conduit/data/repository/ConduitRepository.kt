@@ -143,6 +143,13 @@ class ConduitRepository(
     val hostDiagnostics: StateFlow<HostDiagnostics> = _hostDiagnostics.asStateFlow()
 
     private val modelConfirmTokens = ConcurrentHashMap<String, String>()
+    private val composerDrafts = ConcurrentHashMap<String, String>()
+
+    fun getDraft(sessionKey: String): String = composerDrafts[sessionKey].orEmpty()
+
+    fun saveDraft(sessionKey: String, text: String) {
+        if (text.isEmpty()) composerDrafts.remove(sessionKey) else composerDrafts[sessionKey] = text
+    }
 
     @Volatile
     private var activeBaseUrl: String? = null
@@ -363,6 +370,79 @@ class ConduitRepository(
         _activeChatMeta.update { it.copy(sessionId = sessionId, reasoning = effort) }
     }
 
+    suspend fun toggleChatYolo(
+        sessionId: String?,
+        enabled: Boolean,
+        profile: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        if (sessionId == null) {
+            _activeChatMeta.update { it.copy(sessionId = null, yolo = enabled) }
+            return@withContext
+        }
+        val liveId = storedToLiveId[sessionId] ?: resumeForLiveId(sessionId, profile)
+        val params = buildJsonObject {
+            put("session_id", liveId)
+            put("key", "yolo")
+            put("value", if (enabled) "on" else "off")
+            if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+        }
+        gatewayClient.rpc("config.set", params)
+        _activeChatMeta.update { it.copy(sessionId = sessionId, yolo = enabled) }
+    }
+
+    suspend fun steerActiveTurn(
+        sessionId: String,
+        text: String,
+        profile: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val liveId = storedToLiveId[sessionId] ?: sessionId
+        val isCanonical = gatewayClient.sessionAuthority.value
+        val params = buildJsonObject {
+            put("session_id", liveId)
+            put("text", text)
+            if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+            if (isCanonical) {
+                _streamingTurn.value?.executionGeneration?.let { put("execution_generation", it) }
+            }
+        }
+        gatewayClient.rpc("session.steer", params)
+    }
+
+    suspend fun compressSession(
+        sessionId: String,
+        focus: String? = null,
+        profile: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val liveId = storedToLiveId[sessionId] ?: resumeForLiveId(sessionId, profile)
+        val isCanonical = gatewayClient.sessionAuthority.value
+        if (isCanonical) {
+            val snap = activeBaseUrl?.let { fetchMutationSnapshot(it, sessionId, profile) }
+            val params = buildJsonObject {
+                put("session_id", liveId)
+                put("request_id", UUID.randomUUID().toString())
+                put("operation", "compress")
+                put(
+                    "payload",
+                    buildJsonObject {
+                        if (!focus.isNullOrBlank()) put("focus", focus)
+                    }
+                )
+                put("expected_revision", snap?.runtimeRevision ?: 0L)
+                put("expected_generation", snap?.runtimeGeneration ?: 0L)
+                if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+            }
+            gatewayClient.rpc("session.mutate", params, timeoutMillis = 660_000L)
+        } else {
+            val params = buildJsonObject {
+                put("session_id", liveId)
+                if (!focus.isNullOrBlank()) put("focus_topic", focus)
+                if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+            }
+            gatewayClient.rpc("session.compress", params, timeoutMillis = 660_000L)
+        }
+        openSession(sessionId, profile)
+    }
+
     fun observeMessages(sessionId: String): Flow<List<ChatMessageEntity>> =
         dao.observeMessages(sessionId)
 
@@ -488,12 +568,16 @@ class ConduitRepository(
         val isRunning = result["running"].asBooleanOrNull() == true
         val execGen = result["execution_generation"].asLongOrNull()
         val infoObj = result["info"] as? JsonObject
+        val usageObj = infoObj?.get("usage") as? JsonObject
         _activeChatMeta.value = ActiveChatMeta(
             sessionId = sessionId,
             model = infoObj?.get("model").asStringOrNull(),
             provider = infoObj?.get("provider").asStringOrNull(),
             reasoning = infoObj?.get("reasoning_effort").asStringOrNull()
                 ?: infoObj?.get("reasoning").asStringOrNull(),
+            yolo = infoObj?.get("yolo").asBooleanOrNull() == true,
+            contextPercent = extractContextPercent(usageObj),
+            cwd = infoObj?.get("cwd").asStringOrNull(),
         )
         _streamingTurn.value = StreamingTurnState(
             sessionId = sessionId,
@@ -1271,6 +1355,7 @@ class ConduitRepository(
             draftMeta?.reasoning?.let {
                 put(if (isCanonical) "reasoning" else "reasoning_effort", it)
             }
+            if (draftMeta?.yolo == true) put("yolo", true)
         }
         val result = gatewayClient.rpc("session.create", params) as? JsonObject
             ?: throw IOException("Hermes did not return a valid session from session.create")
@@ -1316,14 +1401,17 @@ class ConduitRepository(
                 refreshHostDiagnostics()
             }
 
-            "session.info" -> {
+            "session.info", "session.usage" -> {
                 val rawSid = event.sessionId ?: return
                 val sid = resolveStoredId(rawSid)
                 val info = (event.payload["info"] as? JsonObject) ?: event.payload
+                val usage = (info["usage"] as? JsonObject) ?: event.payload
                 val model = info["model"].asStringOrNull()
                 val provider = info["provider"].asStringOrNull()
                 val reasoning = info["reasoning_effort"].asStringOrNull() ?: info["reasoning"].asStringOrNull()
-                if (model != null || provider != null || reasoning != null) {
+                val yolo = info["yolo"].asBooleanOrNull()
+                val ctxPct = extractContextPercent(usage)
+                if (model != null || provider != null || reasoning != null || yolo != null || ctxPct != null) {
                     _activeChatMeta.update { current ->
                         if (current.sessionId == sid || current.sessionId == null) {
                             current.copy(
@@ -1331,6 +1419,8 @@ class ConduitRepository(
                                 model = model ?: current.model,
                                 provider = provider ?: current.provider,
                                 reasoning = reasoning ?: current.reasoning,
+                                yolo = yolo ?: current.yolo,
+                                contextPercent = ctxPct ?: current.contextPercent,
                             )
                         } else {
                             current
@@ -1566,6 +1656,19 @@ class ConduitRepository(
 
     companion object {
         private val EXCLUDED_SOURCES = setOf("cron", "kanban", "oneshot", "tool")
+
+        internal fun extractContextPercent(usage: JsonObject?): Int? {
+            if (usage == null) return null
+            usage["context_percent"]?.let { el ->
+                (el as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.let { return it.toInt().coerceIn(0, 100) }
+            }
+            val prompt = usage["prompt_tokens"].asLongOrNull() ?: usage["input_tokens"].asLongOrNull()
+            val limit = usage["context_limit"].asLongOrNull() ?: usage["max_tokens"].asLongOrNull()
+            if (prompt != null && limit != null && limit > 0L) {
+                return ((prompt.toDouble() / limit.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+            }
+            return null
+        }
 
         internal fun parseClassicClarifyQuestions(params: JsonObject): List<ClarifyQuestion> {
             val answersObj = params["answers"] as? JsonObject

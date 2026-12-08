@@ -63,6 +63,7 @@ sealed interface MarkdownBlock {
     data class BulletItem(val text: String) : MarkdownBlock
     data class NumberedItem(val number: String, val text: String) : MarkdownBlock
     data class TaskItem(val checked: Boolean, val text: String) : MarkdownBlock
+    data class Table(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
     data object Divider : MarkdownBlock
 }
 
@@ -72,6 +73,14 @@ object MarkdownParser {
     private val BULLET_REGEX = Regex("""^[-*+]\s+(.+)$""")
     private val NUMBERED_REGEX = Regex("""^(\d+[.)])\s+(.+)$""")
     private val DIVIDER_REGEX = Regex("""^(\*{3,}|-{3,}|_{3,})$""")
+    private val TABLE_SEP_REGEX = Regex("""^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$""")
+
+    private fun parseTableRow(line: String): List<String> =
+        line.trim()
+            .removePrefix("|")
+            .removeSuffix("|")
+            .split("|")
+            .map { it.trim() }
 
     fun parse(markdown: String): List<MarkdownBlock> {
         val blocks = mutableListOf<MarkdownBlock>()
@@ -140,6 +149,20 @@ object MarkdownParser {
                     i++
                 }
                 blocks += MarkdownBlock.BlockQuote(quoteLines.joinToString("\n"))
+                continue
+            }
+
+            if (trimmed.contains("|") && i + 1 < lines.size && TABLE_SEP_REGEX.matches(lines[i + 1].trim())) {
+                val headers = parseTableRow(trimmed)
+                i += 2
+                val rows = mutableListOf<List<String>>()
+                while (i < lines.size) {
+                    val rowLine = lines[i].trim()
+                    if (rowLine.isEmpty() || !rowLine.contains("|")) break
+                    rows += parseTableRow(rowLine)
+                    i++
+                }
+                blocks += MarkdownBlock.Table(headers = headers, rows = rows)
                 continue
             }
 
@@ -297,6 +320,57 @@ fun MarkdownText(
                             color = if (block.checked) palette.textTertiary else textColor,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                }
+
+                is MarkdownBlock.Table -> {
+                    val tableShape = RoundedCornerShape(12.dp)
+                    val colCount = maxOf(
+                        block.headers.size,
+                        block.rows.maxOfOrNull { it.size } ?: 0,
+                    )
+                    if (colCount > 0) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(tableShape)
+                                .border(1.dp, palette.lineStrong, tableShape)
+                                .horizontalScroll(rememberScrollState()),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .background(palette.cardSurface)
+                                    .padding(vertical = 8.dp),
+                            ) {
+                                for (c in 0 until colCount) {
+                                    Text(
+                                        text = block.headers.getOrElse(c) { "" },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.textPrimary,
+                                        modifier = Modifier
+                                            .padding(horizontal = 12.dp),
+                                    )
+                                }
+                            }
+                            block.rows.forEach { row ->
+                                HorizontalDivider(color = palette.line)
+                                Row(modifier = Modifier.padding(vertical = 7.dp)) {
+                                    for (c in 0 until colCount) {
+                                        Text(
+                                            text = buildInlineAnnotatedString(
+                                                row.getOrElse(c) { "" },
+                                                palette,
+                                                textColor,
+                                                uriHandler::openUri,
+                                            ),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = textColor,
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

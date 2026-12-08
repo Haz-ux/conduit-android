@@ -361,6 +361,9 @@ data class ActiveChatMeta(
     val model: String? = null,
     val provider: String? = null,
     val reasoning: String? = null,
+    val yolo: Boolean = false,
+    val contextPercent: Int? = null,
+    val cwd: String? = null,
 )
 
 data class HostDiagnostics(

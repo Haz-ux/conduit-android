@@ -46,4 +46,19 @@ class MarkdownParserTest {
         assertEquals("python", (blocks[0] as MarkdownBlock.CodeBlock).language)
         assertEquals("print('hello')", (blocks[0] as MarkdownBlock.CodeBlock).code)
     }
+
+    @Test
+    fun `parses GFM markdown tables cleanly`() {
+        val md = """
+            | Feature | Status |
+            | --- | --- |
+            | Tables | Done |
+            | Steer | Done |
+        """.trimIndent()
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(1, blocks.size)
+        val table = blocks[0] as MarkdownBlock.Table
+        assertEquals(listOf("Feature", "Status"), table.headers)
+        assertEquals(listOf(listOf("Tables", "Done"), listOf("Steer", "Done")), table.rows)
+    }
 }

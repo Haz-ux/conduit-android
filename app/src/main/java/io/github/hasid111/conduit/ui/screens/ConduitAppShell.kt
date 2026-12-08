@@ -357,9 +357,13 @@ fun ConduitAppShell(
                             }
                         } else {
                             val resolvedSessionId = selectedSessionId.takeUnless { it == NEW_CHAT_KEY }
+                            val draftKey = resolvedSessionId ?: NEW_CHAT_KEY
                             ChatDetailPane(
+                                sessionKey = draftKey,
+                                initialDraft = repository.getDraft(draftKey),
                                 title = activeTitle,
                                 profileName = activeProfile,
+                                botHandles = bots.map { if (it.isDefault || it.name == "default") "hermes" else it.name },
                                 messages = currentMessages,
                                 streamingTurn = streamingTurn?.takeIf { it.sessionId == resolvedSessionId },
                                 chatMeta = activeChatMeta,
@@ -370,6 +374,17 @@ fun ConduitAppShell(
                                 errorBanner = chatError,
                                 showBackButton = listDetailNavigator.canNavigateBack(),
                                 loadImageBytes = { path -> repository.loadHostImageBytes(path, profile = activeProfile) },
+                                onDraftChanged = { text -> repository.saveDraft(draftKey, text) },
+                                onNewChatRequested = {
+                                    activeTitle = "New Chat"
+                                    activeProfile = null
+                                    scope.launch {
+                                        listDetailNavigator.navigateTo(
+                                            ListDetailPaneScaffoldRole.Detail,
+                                            NEW_CHAT_KEY,
+                                        )
+                                    }
+                                },
                                 onBack = {
                                     scope.launch { listDetailNavigator.navigateBack() }
                                 },
@@ -405,6 +420,49 @@ fun ConduitAppShell(
                                             )
                                         }.onFailure { err ->
                                             chatError = err.message ?: "Failed to change reasoning level"
+                                        }
+                                    }
+                                },
+                                onToggleYolo = { enabled ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.toggleChatYolo(
+                                                sessionId = resolvedSessionId,
+                                                enabled = enabled,
+                                                profile = activeProfile,
+                                            )
+                                        }.onFailure { err ->
+                                            chatError = err.message ?: "Failed to update YOLO mode"
+                                        }
+                                    }
+                                },
+                                onCompressNow = { focus ->
+                                    resolvedSessionId?.let { sid ->
+                                        scope.launch {
+                                            runCatching {
+                                                repository.compressSession(
+                                                    sessionId = sid,
+                                                    focus = focus,
+                                                    profile = activeProfile,
+                                                )
+                                            }.onFailure { err ->
+                                                chatError = err.message ?: "Failed to compress chat"
+                                            }
+                                        }
+                                    }
+                                },
+                                onSteerMessage = { steerText ->
+                                    resolvedSessionId?.let { sid ->
+                                        scope.launch {
+                                            runCatching {
+                                                repository.steerActiveTurn(
+                                                    sessionId = sid,
+                                                    text = steerText,
+                                                    profile = activeProfile,
+                                                )
+                                            }.onFailure { err ->
+                                                chatError = err.message ?: "Failed to steer active turn"
+                                            }
                                         }
                                     }
                                 },
