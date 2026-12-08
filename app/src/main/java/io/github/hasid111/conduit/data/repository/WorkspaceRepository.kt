@@ -682,12 +682,13 @@ class WorkspaceRepository(
             _pluginUpdateState.value = PluginUpdateUiState.Failed(t.message ?: "Failed to start plugin update")
             return@withContext
         }
-        var job = startedObj["job"] as? JsonObject
-        val jobId = job?.str("id")
-        if (job == null || jobId.isNullOrBlank()) {
+        val initialJob = startedObj["job"] as? JsonObject
+        val jobId = initialJob?.str("id")
+        if (initialJob == null || jobId.isNullOrBlank()) {
             _pluginUpdateState.value = PluginUpdateUiState.Failed("Host did not return an update job ID")
             return@withContext
         }
+        var job: JsonObject = initialJob
 
         val deadline = System.currentTimeMillis() + 5 * 60_000L
         while (System.currentTimeMillis() < deadline) {
