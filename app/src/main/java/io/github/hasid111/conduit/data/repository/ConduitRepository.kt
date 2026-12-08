@@ -38,12 +38,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class StreamingTurnState(
     val sessionId: String,
@@ -67,6 +66,10 @@ class ConduitRepository(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // Maps stored DB session IDs <-> live gateway session IDs returned by session.create / session.resume
+    private val storedToLiveId = ConcurrentHashMap<String, String>()
+    private val liveToStoredId = ConcurrentHashMap<String, String>()
+
     val preferences: Flow<ConduitPreferences> = credentialStore.preferences
     val connectionState: StateFlow<GatewayConnectionState> = gatewayClient.connectionState
     val activeSessions: Flow<List<ChatSessionEntity>> = dao.observeActiveSessions()
@@ -84,10 +87,14 @@ class ConduitRepository(
 
     init {
         scope.launch {
-            gatewayClient.events.collect { handleGatewayEvent(it) }
+            gatewayClient.events.collect { event ->
+                runCatching { handleGatewayEvent(event) }
+            }
         }
         scope.launch {
-            gatewayClient.serverRequests.collect { handleClassicServerRequest(it) }
+            gatewayClient.serverRequests.collect { req ->
+                runCatching { handleClassicServerRequest(req) }
+            }
         }
     }
 
@@ -111,6 +118,8 @@ class ConduitRepository(
         authClient.clearAuthState()
         credentialStore.clearConnection()
         activeBaseUrl = null
+        storedToLiveId.clear()
+        liveToStoredId.clear()
         _pendingNeedsYou.value = emptyList()
         _streamingTurn.value = null
     }
@@ -135,12 +144,15 @@ class ConduitRepository(
             val raw = authClient.getString(baseUrl, path)
             ConduitJson.decodeFromString<SessionsListResponse>(raw).sessions
         }.getOrElse {
-            // Fallback to JSON-RPC session.list on older Hermes builds
-            val result = gatewayClient.rpc(
-                method = "session.list",
-                params = buildJsonObject { put("limit", 200) },
-            ) ?: return
-            ConduitJson.decodeFromJsonElement<SessionsListResponse>(result).sessions
+            val result = runCatching {
+                gatewayClient.rpc(
+                    method = "session.list",
+                    params = buildJsonObject { put("limit", 200) },
+                )
+            }.getOrNull() ?: return
+            runCatching {
+                ConduitJson.decodeFromJsonElement<SessionsListResponse>(result).sessions
+            }.getOrDefault(emptyList())
         }
 
         val entities = parsed
@@ -204,38 +216,46 @@ class ConduitRepository(
         }
         val result = runCatching {
             gatewayClient.rpc("session.resume", params)
-        }.getOrNull()?.jsonObject ?: return
+        }.getOrNull() as? JsonObject ?: return
 
-        val messages = result["messages"] as? JsonArray ?: return
-        val entities = messages.mapIndexedNotNull { index, element ->
-            val obj = element as? JsonObject ?: return@mapIndexedNotNull null
-            val role = obj["role"]?.jsonPrimitive?.contentOrNull ?: "assistant"
-            val content = obj["content"]?.jsonPrimitive?.contentOrNull
-                ?: obj["text"]?.jsonPrimitive?.contentOrNull
-                ?: ""
-            val reasoning = obj["reasoning"]?.jsonPrimitive?.contentOrNull
-            val toolName = obj["tool_name"]?.jsonPrimitive?.contentOrNull
-                ?: obj["name"]?.jsonPrimitive?.contentOrNull
-            val rowId = obj["id"]?.jsonPrimitive?.contentOrNull
-                ?: obj["row_id"]?.jsonPrimitive?.contentOrNull
-                ?: "$sessionId-$index"
-            ChatMessageEntity(
-                id = rowId,
-                sessionId = sessionId,
-                role = role,
-                content = content,
-                reasoning = reasoning,
-                toolName = toolName,
-                toolStatus = if (role == "tool") "done" else null,
-                timestampMillis = System.currentTimeMillis() - ((messages.size - index) * 1000L),
-                sortOrder = index,
-            )
+        val liveId = result["session_id"].asStringOrNull() ?: sessionId
+        val storedId = result["stored_session_id"].asStringOrNull() ?: sessionId
+        registerSessionMapping(storedId = storedId, liveId = liveId)
+        if (storedId != sessionId) {
+            registerSessionMapping(storedId = sessionId, liveId = liveId)
         }
-        dao.clearMessagesForSession(sessionId)
-        dao.upsertMessages(entities)
 
-        val isRunning = result["running"]?.jsonPrimitive?.booleanOrNull == true
-        val execGen = result["execution_generation"]?.jsonPrimitive?.longOrNull
+        val messages = result["messages"] as? JsonArray
+        if (messages != null) {
+            val entities = messages.mapIndexedNotNull { index, element ->
+                val obj = element as? JsonObject ?: return@mapIndexedNotNull null
+                val role = obj["role"].asStringOrNull() ?: "assistant"
+                val content = extractMessageContent(obj["content"])
+                    .ifEmpty { extractMessageContent(obj["text"]) }
+                val reasoning = obj["reasoning"].asStringOrNull()
+                val toolName = obj["tool_name"].asStringOrNull()
+                    ?: obj["name"].asStringOrNull()
+                val rowId = obj["id"].asStringOrNull()
+                    ?: obj["row_id"].asStringOrNull()
+                    ?: "$sessionId-$index"
+                ChatMessageEntity(
+                    id = rowId,
+                    sessionId = sessionId,
+                    role = role,
+                    content = content,
+                    reasoning = reasoning,
+                    toolName = toolName,
+                    toolStatus = if (role == "tool") "done" else null,
+                    timestampMillis = System.currentTimeMillis() - ((messages.size - index) * 1000L),
+                    sortOrder = index,
+                )
+            }
+            dao.clearMessagesForSession(sessionId)
+            dao.upsertMessages(entities)
+        }
+
+        val isRunning = result["running"].asBooleanOrNull() == true
+        val execGen = result["execution_generation"].asLongOrNull()
         _streamingTurn.value = StreamingTurnState(
             sessionId = sessionId,
             isRunning = isRunning,
@@ -248,14 +268,24 @@ class ConduitRepository(
         text: String,
         profile: String? = null,
     ): String {
-        val resolvedSessionId = sessionId ?: createNewSession(profile = profile)
+        val (storedId, liveId) = if (sessionId == null) {
+            createNewSession(profile = profile)
+        } else {
+            val existingLive = storedToLiveId[sessionId]
+            if (existingLive != null) {
+                sessionId to existingLive
+            } else {
+                val resumedLive = resumeForLiveId(sessionId = sessionId, profile = profile)
+                sessionId to resumedLive
+            }
+        }
 
-        // Optimistically insert user message into Room cache
+        // Optimistically insert user message into Room cache under storedId
         dao.upsertMessages(
             listOf(
                 ChatMessageEntity(
                     id = "local-${UUID.randomUUID()}",
-                    sessionId = resolvedSessionId,
+                    sessionId = storedId,
                     role = "user",
                     content = text,
                     timestampMillis = System.currentTimeMillis(),
@@ -266,24 +296,25 @@ class ConduitRepository(
 
         val isCanonical = gatewayClient.sessionAuthority.value
         val params = buildJsonObject {
-            put("session_id", resolvedSessionId)
+            put("session_id", liveId)
             put("text", text)
             if (!profile.isNullOrBlank()) put("profile", profile)
             if (isCanonical) put("submission_id", UUID.randomUUID().toString())
         }
         gatewayClient.rpc("prompt.submit", params)
         _streamingTurn.value = StreamingTurnState(
-            sessionId = resolvedSessionId,
+            sessionId = storedId,
             isRunning = true,
             executionGeneration = _streamingTurn.value?.executionGeneration,
         )
-        return resolvedSessionId
+        return storedId
     }
 
     suspend fun stopStreaming(sessionId: String, profile: String? = null) {
+        val liveId = storedToLiveId[sessionId] ?: sessionId
         val isCanonical = gatewayClient.sessionAuthority.value
         val params = buildJsonObject {
-            put("session_id", sessionId)
+            put("session_id", liveId)
             if (!profile.isNullOrBlank()) put("profile", profile)
             if (isCanonical) {
                 _streamingTurn.value?.executionGeneration?.let { put("execution_generation", it) }
@@ -296,9 +327,10 @@ class ConduitRepository(
     }
 
     suspend fun respondToApproval(item: PendingNeedsYouItem, choice: String) {
+        val liveId = storedToLiveId[item.sessionId] ?: item.sessionId
         if (item.isCanonicalAuthority) {
             val params = buildJsonObject {
-                put("session_id", item.sessionId)
+                put("session_id", liveId)
                 put("prompt_id", item.id)
                 put("choice", choice)
                 item.executionGeneration?.let { put("execution_generation", it) }
@@ -315,9 +347,10 @@ class ConduitRepository(
     }
 
     suspend fun answerClarify(item: PendingNeedsYouItem, answer: String) {
+        val liveId = storedToLiveId[item.sessionId] ?: item.sessionId
         if (item.isCanonicalAuthority) {
             val params = buildJsonObject {
-                put("session_id", item.sessionId)
+                put("session_id", liveId)
                 put("prompt_id", item.id)
                 put("answer", answer)
                 item.executionGeneration?.let { put("execution_generation", it) }
@@ -347,22 +380,49 @@ class ConduitRepository(
         refreshSessions(archived = true)
     }
 
-    private suspend fun createNewSession(profile: String?): String {
+    private suspend fun createNewSession(profile: String?): Pair<String, String> {
         val isCanonical = gatewayClient.sessionAuthority.value
         val params = buildJsonObject {
             put("source", if (isCanonical) "gui" else "desktop")
             if (!isCanonical) put("cols", 96)
             if (!profile.isNullOrBlank()) put("profile", profile)
         }
-        val result = gatewayClient.rpc("session.create", params)?.jsonObject
-        return result?.get("stored_session_id")?.jsonPrimitive?.contentOrNull
-            ?: result?.get("session_id")?.jsonPrimitive?.contentOrNull
-            ?: UUID.randomUUID().toString()
+        val result = gatewayClient.rpc("session.create", params) as? JsonObject
+            ?: throw IOException("Hermes did not return a valid session from session.create")
+        val liveId = result["session_id"].asStringOrNull()
+            ?: throw IOException("Hermes session.create response missing session_id")
+        val storedId = result["stored_session_id"].asStringOrNull() ?: liveId
+        registerSessionMapping(storedId = storedId, liveId = liveId)
+        return storedId to liveId
     }
+
+    private suspend fun resumeForLiveId(sessionId: String, profile: String?): String {
+        val params = buildJsonObject {
+            put("session_id", sessionId)
+            put("cols", 96)
+            put("source", "desktop")
+            put("omit_messages", true)
+            if (!profile.isNullOrBlank()) put("profile", profile)
+        }
+        val result = gatewayClient.rpc("session.resume", params) as? JsonObject
+        val liveId = result?.get("session_id").asStringOrNull() ?: sessionId
+        registerSessionMapping(storedId = sessionId, liveId = liveId)
+        return liveId
+    }
+
+    private fun registerSessionMapping(storedId: String, liveId: String) {
+        storedToLiveId[storedId] = liveId
+        liveToStoredId[liveId] = storedId
+    }
+
+    private fun resolveStoredId(liveOrStoredId: String): String =
+        liveToStoredId[liveOrStoredId] ?: liveOrStoredId
 
     private suspend fun handleGatewayEvent(event: GatewayEventEnvelope) {
         when (event.type) {
             "gateway.ready" -> {
+                storedToLiveId.clear()
+                liveToStoredId.clear()
                 refreshSessions(archived = false)
                 refreshBots()
             }
@@ -376,7 +436,8 @@ class ConduitRepository(
             }
 
             "message.start" -> {
-                val sid = event.sessionId ?: return
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
                 _streamingTurn.value = StreamingTurnState(
                     sessionId = sid,
                     isRunning = true,
@@ -385,8 +446,9 @@ class ConduitRepository(
             }
 
             "message.delta" -> {
-                val sid = event.sessionId ?: return
-                val chunk = event.payload["text"]?.jsonPrimitive?.contentOrNull
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
+                val chunk = event.payload["text"].asStringOrNull()
                 _streamingTurn.update { current ->
                     val base = if (current?.sessionId == sid) current else StreamingTurnState(sid, isRunning = true)
                     if (chunk == null) {
@@ -398,8 +460,9 @@ class ConduitRepository(
             }
 
             "reasoning.delta", "reasoning.available" -> {
-                val sid = event.sessionId ?: return
-                val chunk = event.payload["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
+                val chunk = event.payload["text"].asStringOrNull().orEmpty()
                 _streamingTurn.update { current ->
                     val base = if (current?.sessionId == sid) current else StreamingTurnState(sid, isRunning = true)
                     base.copy(reasoningBuffer = base.reasoningBuffer + chunk)
@@ -407,16 +470,18 @@ class ConduitRepository(
             }
 
             "thinking.delta" -> {
-                val sid = event.sessionId ?: return
-                val statusLine = event.payload["text"]?.jsonPrimitive?.contentOrNull
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
+                val statusLine = event.payload["text"].asStringOrNull()
                 _streamingTurn.update { current ->
                     if (current?.sessionId == sid) current.copy(waitStatusLine = statusLine) else current
                 }
             }
 
             "tool.start" -> {
-                val sid = event.sessionId ?: return
-                val name = event.payload["name"]?.jsonPrimitive?.contentOrNull ?: "tool"
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
+                val name = event.payload["name"].asStringOrNull() ?: "tool"
                 _streamingTurn.update { current ->
                     val base = if (current?.sessionId == sid) current else StreamingTurnState(sid, isRunning = true)
                     base.copy(activeToolName = name)
@@ -424,17 +489,19 @@ class ConduitRepository(
             }
 
             "tool.complete" -> {
-                val sid = event.sessionId ?: return
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
                 _streamingTurn.update { current ->
                     if (current?.sessionId == sid) current.copy(activeToolName = null) else current
                 }
             }
 
             "message.complete", "message.interrupted", "session.interrupted" -> {
-                val sid = event.sessionId ?: return
-                val finalText = event.payload["text"]?.jsonPrimitive?.contentOrNull
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
+                val finalText = event.payload["text"].asStringOrNull()?.takeIf { it.isNotBlank() }
                     ?: _streamingTurn.value?.takeIf { it.sessionId == sid }?.assistantBuffer
-                val reasoning = event.payload["reasoning"]?.jsonPrimitive?.contentOrNull
+                val reasoning = event.payload["reasoning"].asStringOrNull()?.takeIf { it.isNotBlank() }
                     ?: _streamingTurn.value?.takeIf { it.sessionId == sid }?.reasoningBuffer?.takeIf { it.isNotBlank() }
 
                 if (!finalText.isNullOrBlank()) {
@@ -463,66 +530,65 @@ class ConduitRepository(
             }
 
             "approval.request" -> {
-                val sid = event.sessionId ?: return
-                val promptId = event.payload["prompt_id"]?.jsonPrimitive?.contentOrNull ?: return
-                val choices = event.payload["choices"]?.jsonArray
-                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                    ?.takeIf { it.isNotEmpty() }
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
+                val promptId = event.payload["prompt_id"].asStringOrNull() ?: return
+                val choices = event.payload["choices"].asStringList()
+                    .takeIf { it.isNotEmpty() }
                     ?: listOf("once", "session", "always", "deny")
                 val item = PendingNeedsYouItem(
                     id = promptId,
                     sessionId = sid,
                     kind = NeedsYouKind.Approval,
                     title = "Approval needed",
-                    summary = event.payload["description"]?.jsonPrimitive?.contentOrNull ?: "Hermes wants to run a command",
-                    command = event.payload["command"]?.jsonPrimitive?.contentOrNull,
+                    summary = event.payload["description"].asStringOrNull() ?: "Hermes wants to run a command",
+                    command = event.payload["command"].asStringOrNull(),
                     choices = choices,
                     isCanonicalAuthority = true,
-                    executionGeneration = event.payload["execution_generation"]?.jsonPrimitive?.longOrNull
+                    executionGeneration = event.payload["execution_generation"].asLongOrNull()
                         ?: event.executionGeneration,
                 )
                 addPendingNeedsYou(item)
             }
 
             "clarify.request" -> {
-                val sid = event.sessionId ?: return
-                val promptId = event.payload["prompt_id"]?.jsonPrimitive?.contentOrNull ?: return
-                val choices = event.payload["choices"]?.jsonArray
-                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                    .orEmpty()
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
+                val promptId = event.payload["prompt_id"].asStringOrNull() ?: return
+                val choices = event.payload["choices"].asStringList()
                 val item = PendingNeedsYouItem(
                     id = promptId,
                     sessionId = sid,
                     kind = NeedsYouKind.Clarify,
                     title = "Question from Hermes",
-                    summary = event.payload["question"]?.jsonPrimitive?.contentOrNull ?: "Hermes has a question",
+                    summary = event.payload["question"].asStringOrNull() ?: "Hermes has a question",
                     choices = choices,
                     isCanonicalAuthority = true,
-                    executionGeneration = event.payload["execution_generation"]?.jsonPrimitive?.longOrNull
+                    executionGeneration = event.payload["execution_generation"].asLongOrNull()
                         ?: event.executionGeneration,
                 )
                 addPendingNeedsYou(item)
             }
 
             "approval.settled", "clarify.settled" -> {
-                val promptId = event.payload["prompt_id"]?.jsonPrimitive?.contentOrNull ?: return
+                val promptId = event.payload["prompt_id"].asStringOrNull() ?: return
                 _pendingNeedsYou.update { list -> list.filterNot { it.id == promptId } }
             }
 
             "request.cancel" -> {
-                val reqId = event.payload["id"]?.jsonPrimitive?.contentOrNull ?: return
+                val reqId = event.payload["id"].asStringOrNull() ?: return
                 _pendingNeedsYou.update { list -> list.filterNot { it.id == reqId || it.serverRequestId == reqId } }
             }
         }
     }
 
     private fun handleClassicServerRequest(req: ClassicServerRequest) {
-        val sid = req.params["session_id"]?.jsonPrimitive?.contentOrNull ?: return
+        val rawSid = req.params["session_id"].asStringOrNull() ?: return
+        val sid = resolveStoredId(rawSid)
         when (req.method) {
             "approval" -> {
-                val choices = req.params["choices"]?.jsonArray
-                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                    ?.takeIf { it.isNotEmpty() }
+                val choices = req.params["choices"].asStringList()
+                    .takeIf { it.isNotEmpty() }
                     ?: listOf("once", "session", "always", "deny")
                 addPendingNeedsYou(
                     PendingNeedsYouItem(
@@ -530,9 +596,9 @@ class ConduitRepository(
                         sessionId = sid,
                         kind = NeedsYouKind.Approval,
                         title = "Approval needed",
-                        summary = req.params["description"]?.jsonPrimitive?.contentOrNull
+                        summary = req.params["description"].asStringOrNull()
                             ?: "Hermes wants to run a command",
-                        command = req.params["command"]?.jsonPrimitive?.contentOrNull,
+                        command = req.params["command"].asStringOrNull(),
                         choices = choices,
                         isCanonicalAuthority = false,
                         serverRequestId = req.id,
@@ -541,12 +607,10 @@ class ConduitRepository(
             }
 
             "clarify" -> {
-                val firstQuestion = req.params["questions"]?.jsonArray?.firstOrNull()?.jsonObject
-                val questionText = firstQuestion?.get("question")?.jsonPrimitive?.contentOrNull
+                val firstQuestion = (req.params["questions"] as? JsonArray)?.firstOrNull() as? JsonObject
+                val questionText = firstQuestion?.get("question").asStringOrNull()
                     ?: "Hermes has a question"
-                val choices = firstQuestion?.get("choices")?.jsonArray
-                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-                    .orEmpty()
+                val choices = firstQuestion?.get("choices").asStringList()
                 addPendingNeedsYou(
                     PendingNeedsYouItem(
                         id = req.id,
@@ -571,8 +635,30 @@ class ConduitRepository(
 
     companion object {
         private val EXCLUDED_SOURCES = setOf("cron", "kanban", "oneshot", "tool")
+
+        internal fun extractMessageContent(element: JsonElement?): String = when (element) {
+            null -> ""
+            is JsonPrimitive -> element.contentOrNull.orEmpty()
+            is JsonArray -> element.mapNotNull { part ->
+                when (part) {
+                    is JsonPrimitive -> part.contentOrNull
+                    is JsonObject -> part["text"].asStringOrNull() ?: part["content"].asStringOrNull()
+                    else -> null
+                }
+            }.joinToString("\n")
+            is JsonObject -> element["text"].asStringOrNull() ?: element["content"].asStringOrNull() ?: ""
+        }
     }
 }
+
+private fun JsonElement?.asStringOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+
+private fun JsonElement?.asLongOrNull(): Long? = (this as? JsonPrimitive)?.longOrNull
+
+private fun JsonElement?.asBooleanOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
+
+private fun JsonElement?.asStringList(): List<String> =
+    (this as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
 
 private fun JsonElement?.asFlexBoolean(): Boolean {
     val prim = this as? JsonPrimitive ?: return false

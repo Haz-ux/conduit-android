@@ -65,6 +65,7 @@ fun ConduitAppShell(
     var currentDestination by rememberSaveable { mutableStateOf(ConduitDestination.Chats) }
     var activeProfile by rememberSaveable { mutableStateOf<String?>(null) }
     var activeTitle by rememberSaveable { mutableStateOf("New Chat") }
+    var chatError by remember { mutableStateOf<String?>(null) }
 
     val connectionState by repository.connectionState.collectAsStateWithLifecycle()
     val activeSessions by repository.activeSessions.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -84,8 +85,13 @@ fun ConduitAppShell(
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     LaunchedEffect(selectedSessionId) {
+        chatError = null
         if (!selectedSessionId.isNullOrBlank() && selectedSessionId != NEW_CHAT_KEY) {
-            repository.openSession(selectedSessionId, profile = activeProfile)
+            runCatching {
+                repository.openSession(selectedSessionId, profile = activeProfile)
+            }.onFailure { err ->
+                chatError = err.message ?: "Failed to load chat session"
+            }
         }
     }
 
@@ -151,7 +157,7 @@ fun ConduitAppShell(
                                     }
                                 },
                                 onRefreshArchived = {
-                                    scope.launch { repository.refreshSessions(archived = true) }
+                                    scope.launch { runCatching { repository.refreshSessions(archived = true) } }
                                 },
                             )
 
@@ -173,10 +179,10 @@ fun ConduitAppShell(
                             ConduitDestination.NeedsYou -> NeedsYouPane(
                                 items = pendingNeedsYou,
                                 onApprove = { item, choice ->
-                                    scope.launch { repository.respondToApproval(item, choice) }
+                                    scope.launch { runCatching { repository.respondToApproval(item, choice) } }
                                 },
                                 onAnswerClarify = { item, answer ->
-                                    scope.launch { repository.answerClarify(item, answer) }
+                                    scope.launch { runCatching { repository.answerClarify(item, answer) } }
                                 },
                             )
 
@@ -184,16 +190,16 @@ fun ConduitAppShell(
                                 preferences = preferences,
                                 connectionState = connectionState,
                                 onToggleBackgroundListener = { enabled ->
-                                    scope.launch { repository.setBackgroundListenerEnabled(enabled) }
+                                    scope.launch { runCatching { repository.setBackgroundListenerEnabled(enabled) } }
                                 },
                                 onSelectThemeMode = { mode ->
-                                    scope.launch { repository.setThemeMode(mode) }
+                                    scope.launch { runCatching { repository.setThemeMode(mode) } }
                                 },
                                 onSelectAccentPreset = { preset ->
-                                    scope.launch { repository.setAccentPreset(preset) }
+                                    scope.launch { runCatching { repository.setAccentPreset(preset) } }
                                 },
                                 onDisconnect = {
-                                    scope.launch { repository.disconnectAndForget() }
+                                    scope.launch { runCatching { repository.disconnectAndForget() } }
                                 },
                             )
                         }
@@ -219,29 +225,39 @@ fun ConduitAppShell(
                                 profileName = activeProfile,
                                 messages = currentMessages,
                                 streamingTurn = streamingTurn?.takeIf { it.sessionId == resolvedSessionId },
+                                errorBanner = chatError,
                                 showBackButton = listDetailNavigator.canNavigateBack(),
                                 onBack = {
                                     scope.launch { listDetailNavigator.navigateBack() }
                                 },
+                                onDismissError = { chatError = null },
                                 onSendMessage = { text ->
                                     scope.launch {
-                                        val createdId = repository.sendMessage(
-                                            sessionId = resolvedSessionId,
-                                            text = text,
-                                            profile = activeProfile,
-                                        )
-                                        if (resolvedSessionId == null) {
-                                            listDetailNavigator.navigateTo(
-                                                ListDetailPaneScaffoldRole.Detail,
-                                                createdId,
+                                        chatError = null
+                                        runCatching {
+                                            repository.sendMessage(
+                                                sessionId = resolvedSessionId,
+                                                text = text,
+                                                profile = activeProfile,
                                             )
+                                        }.onSuccess { createdId ->
+                                            if (resolvedSessionId == null) {
+                                                listDetailNavigator.navigateTo(
+                                                    ListDetailPaneScaffoldRole.Detail,
+                                                    createdId,
+                                                )
+                                            }
+                                        }.onFailure { err ->
+                                            chatError = err.message ?: "Could not send message"
                                         }
                                     }
                                 },
                                 onStopStreaming = {
                                     resolvedSessionId?.let { sid ->
                                         scope.launch {
-                                            repository.stopStreaming(sid, profile = activeProfile)
+                                            runCatching {
+                                                repository.stopStreaming(sid, profile = activeProfile)
+                                            }
                                         }
                                     }
                                 },

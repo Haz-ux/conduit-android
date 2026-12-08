@@ -64,8 +64,10 @@ fun ChatDetailPane(
     profileName: String?,
     messages: List<ChatMessageEntity>,
     streamingTurn: StreamingTurnState?,
+    errorBanner: String?,
     showBackButton: Boolean,
     onBack: () -> Unit,
+    onDismissError: () -> Unit,
     onSendMessage: (String) -> Unit,
     onStopStreaming: () -> Unit,
     modifier: Modifier = Modifier,
@@ -193,6 +195,34 @@ fun ChatDetailPane(
                         }
                     }
                 }
+            }
+        }
+
+        // Inline non-crashing error banner if an RPC or network send fails
+        if (!errorBanner.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.danger.copy(alpha = 0.14f))
+                    .border(1.dp, palette.danger.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .clickable(onClick = onDismissError)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = errorBanner,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.danger,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "Dismiss",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.danger,
+                )
             }
         }
 

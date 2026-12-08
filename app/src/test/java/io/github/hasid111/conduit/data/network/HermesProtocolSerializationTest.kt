@@ -79,4 +79,15 @@ class HermesProtocolSerializationTest {
         assertEquals("approval", frame.method)
         assertFalse(frame.params.isNullOrEmpty())
     }
+
+    @Test
+    fun `extracts text safely from string and multimodal array message content`() {
+        val plain = ConduitJson.parseToJsonElement(""""Hello Hermes"""")
+        assertEquals("Hello Hermes", io.github.hasid111.conduit.data.repository.ConduitRepository.extractMessageContent(plain))
+
+        val blocks = ConduitJson.parseToJsonElement("""[{"type":"text","text":"Line 1"},{"type":"image_url","url":"..."},{"type":"text","text":"Line 2"}]""")
+        assertEquals("Line 1\nLine 2", io.github.hasid111.conduit.data.repository.ConduitRepository.extractMessageContent(blocks))
+
+        assertEquals("", io.github.hasid111.conduit.data.repository.ConduitRepository.extractMessageContent(null))
+    }
 }
