@@ -320,7 +320,7 @@ class ConduitRepository(
                 val obj = imgRes.getOrNull() as? JsonObject
                 val path = obj?.get("path").asStringOrNull()
                 if (path != null) {
-                    val mime = obj["mime"].asStringOrNull() ?: item.mimeType
+                    val mime = obj?.get("mime").asStringOrNull() ?: item.mimeType
                     attachedImageRefs += (path to mime)
                     uploadedAsImage = true
                 }
