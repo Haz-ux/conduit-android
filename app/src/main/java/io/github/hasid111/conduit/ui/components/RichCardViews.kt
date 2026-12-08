@@ -341,8 +341,9 @@ fun HtmlPreviewCard(
 
     val wrappedHtml = remember(rawHtml) {
         val guardScript = """<script>window.hermes={send:function(){return Promise.resolve({status:'undelivered'});}};</script>"""
-        if (rawHtml.contains("<head", ignoreCase = true)) {
-            rawHtml.replaceFirst(Regex("<head[^>]*>", RegexOption.IGNORE_CASE)) { "${it.value}$guardScript" }
+        val headMatch = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(rawHtml)
+        if (headMatch != null) {
+            rawHtml.replaceRange(headMatch.range, "${headMatch.value}$guardScript")
         } else {
             "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">$guardScript</head><body>$rawHtml</body></html>"
         }
