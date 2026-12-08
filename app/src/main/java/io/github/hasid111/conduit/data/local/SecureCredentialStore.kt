@@ -8,6 +8,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import io.github.hasid111.conduit.data.network.HermesAuthMode
@@ -35,6 +36,9 @@ data class ConduitPreferences(
     val backgroundListenerEnabled: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.System,
     val accentPreset: ConduitAccentPreset = ConduitAccentPreset.Amber,
+    val chatTextScale: Float = 1.0f,
+    val autoExpandThinking: Boolean = false,
+    val autoExpandTools: Boolean = false,
 )
 
 /**
@@ -57,6 +61,9 @@ class SecureCredentialStore(private val context: Context) {
             accentPreset = runCatching {
                 ConduitAccentPreset.valueOf(prefs[KEY_ACCENT_PRESET] ?: ConduitAccentPreset.Amber.name)
             }.getOrDefault(ConduitAccentPreset.Amber),
+            chatTextScale = prefs[KEY_CHAT_TEXT_SCALE] ?: 1.0f,
+            autoExpandThinking = prefs[KEY_AUTO_EXPAND_THINKING] ?: false,
+            autoExpandTools = prefs[KEY_AUTO_EXPAND_TOOLS] ?: false,
         )
     }
 
@@ -120,6 +127,18 @@ class SecureCredentialStore(private val context: Context) {
         dataStore.edit { it[KEY_ACCENT_PRESET] = preset.name }
     }
 
+    suspend fun setChatTextScale(scale: Float) {
+        dataStore.edit { it[KEY_CHAT_TEXT_SCALE] = scale.coerceIn(0.85f, 1.25f) }
+    }
+
+    suspend fun setAutoExpandThinking(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_EXPAND_THINKING] = enabled }
+    }
+
+    suspend fun setAutoExpandTools(enabled: Boolean) {
+        dataStore.edit { it[KEY_AUTO_EXPAND_TOOLS] = enabled }
+    }
+
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
@@ -173,5 +192,8 @@ class SecureCredentialStore(private val context: Context) {
         private val KEY_BG_LISTENER = booleanPreferencesKey("bg_listener_enabled")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_ACCENT_PRESET = stringPreferencesKey("accent_preset")
+        private val KEY_CHAT_TEXT_SCALE = floatPreferencesKey("chat_text_scale")
+        private val KEY_AUTO_EXPAND_THINKING = booleanPreferencesKey("auto_expand_thinking")
+        private val KEY_AUTO_EXPAND_TOOLS = booleanPreferencesKey("auto_expand_tools")
     }
 }

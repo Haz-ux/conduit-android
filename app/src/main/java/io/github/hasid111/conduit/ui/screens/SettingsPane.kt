@@ -1,6 +1,9 @@
 package io.github.hasid111.conduit.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,18 +29,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.hasid111.conduit.BuildConfig
 import io.github.hasid111.conduit.data.local.ConduitPreferences
 import io.github.hasid111.conduit.data.network.GatewayConnectionState
+import io.github.hasid111.conduit.data.network.HostDiagnostics
 import io.github.hasid111.conduit.service.ConduitListenerService
 import io.github.hasid111.conduit.ui.components.ConnectionStatusPill
 import io.github.hasid111.conduit.ui.theme.ConduitAccentPreset
@@ -43,18 +55,36 @@ import io.github.hasid111.conduit.ui.theme.ConduitRadii
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
 import io.github.hasid111.conduit.ui.theme.ThemeMode
 
+private val TEXT_SCALE_OPTIONS = listOf(
+    0.85f to "Compact",
+    0.925f to "Small",
+    1.0f to "Default",
+    1.125f to "Large",
+    1.25f to "XL",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsPane(
     preferences: ConduitPreferences,
     connectionState: GatewayConnectionState,
+    diagnostics: HostDiagnostics,
+    cachedSessionsCount: Int,
+    cachedBotsCount: Int,
     onToggleBackgroundListener: (Boolean) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectAccentPreset: (ConduitAccentPreset) -> Unit,
+    onSelectChatTextScale: (Float) -> Unit,
+    onToggleAutoExpandThinking: (Boolean) -> Unit,
+    onToggleAutoExpandTools: (Boolean) -> Unit,
+    onReconnectNow: () -> Unit,
+    onClearLocalCache: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
     val context = LocalContext.current
+    var statusNotice by remember { mutableStateOf<String?>(null) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -80,74 +110,88 @@ fun SettingsPane(
             color = palette.textPrimary,
         )
 
-        // Connection card
-        SettingsCard(title = "Hermes Connection") {
-            ConnectionStatusPill(state = connectionState)
+        statusNotice?.let { notice ->
             Text(
-                text = preferences.hostUrl ?: "Not connected",
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.textPrimary,
-            )
-            Text(
-                text = "Auth mode: ${preferences.authMode.wireName}",
+                text = notice,
                 style = MaterialTheme.typography.bodySmall,
-                color = palette.textTertiary,
+                color = palette.success,
             )
-            OutlinedButton(
-                onClick = {
-                    ConduitListenerService.stop(context)
-                    onDisconnect()
+        }
+
+        // 1. Connection & Host Diagnostics
+        SettingsCard(title = "Hermes Connection & Host") {
+            ConnectionStatusPill(state = connectionState)
+            SettingsInfoRow("Host URL", preferences.hostUrl ?: "Not connected")
+            SettingsInfoRow("Auth Mode", preferences.authMode.wireName)
+            SettingsInfoRow("Hermes Version", diagnostics.hermesVersion ?: "Unknown")
+            SettingsInfoRow(
+                "Gateway Mode",
+                if (diagnostics.sessionAuthority) "Canonical Session Authority" else "Classic Dashboard",
+            )
+            SettingsInfoRow(
+                "Conduit Plugin",
+                if (diagnostics.pluginInstalled) {
+                    "Installed (${diagnostics.pluginVersion ?: "active"})"
+                } else {
+                    "Not detected"
                 },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.danger),
-                shape = RoundedCornerShape(999.dp),
-            ) {
-                Text("Disconnect & Forget Host")
-            }
-        }
+            )
+            SettingsInfoRow(
+                "Group Rooms",
+                if (diagnostics.groupsSupported) "Supported" else "Unavailable on host",
+            )
 
-        // Background notifications card
-        SettingsCard(title = "Background Notifications") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Spacer(Modifier.height(4.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "Live WebSocket Listener",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = palette.textPrimary,
-                    )
-                    Text(
-                        text = "Instant alerts for approvals & finished replies over Tailscale/LAN with no cloud relay.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textTertiary,
-                    )
-                }
-                Switch(
-                    checked = preferences.backgroundListenerEnabled,
-                    onCheckedChange = { enabled ->
-                        if (enabled) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                onToggleBackgroundListener(true)
-                                ConduitListenerService.start(context)
-                            }
-                        } else {
-                            onToggleBackgroundListener(false)
-                            ConduitListenerService.stop(context)
-                        }
+                OutlinedButton(
+                    onClick = {
+                        onReconnectNow()
+                        statusNotice = "Reconnecting to Hermes…"
                     },
-                )
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text("Reconnect Now")
+                }
+                OutlinedButton(
+                    onClick = {
+                        ConduitListenerService.stop(context)
+                        onDisconnect()
+                    },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.danger),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text("Disconnect & Forget")
+                }
             }
         }
 
-        // Appearance card
-        SettingsCard(title = "Appearance") {
+        // 2. Background Notifications
+        SettingsCard(title = "Background Notifications") {
+            SettingsToggleRow(
+                title = "Live WebSocket Listener",
+                subtitle = "Runs a direct Tailscale/LAN foreground service for instant approvals & reply alerts with zero cloud relay.",
+                checked = preferences.backgroundListenerEnabled,
+                onCheckedChange = { enabled ->
+                    if (enabled) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            onToggleBackgroundListener(true)
+                            ConduitListenerService.start(context)
+                        }
+                    } else {
+                        onToggleBackgroundListener(false)
+                        ConduitListenerService.stop(context)
+                    }
+                },
+            )
+        }
+
+        // 3. Appearance & Typography
+        SettingsCard(title = "Appearance & Typography") {
             Text(
                 text = "Theme",
                 style = MaterialTheme.typography.labelLarge,
@@ -191,7 +235,153 @@ fun SettingsPane(
                     )
                 }
             }
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = "Chat Text Size",
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.textSecondary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TEXT_SCALE_OPTIONS.forEach { (scale, label) ->
+                    val isSelected = kotlin.math.abs(preferences.chatTextScale - scale) < 0.02f
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelectChatTextScale(scale) },
+                        label = { Text(label) },
+                    )
+                }
+            }
         }
+
+        // 4. Chat Behavior
+        SettingsCard(title = "Chat Display Behavior") {
+            SettingsToggleRow(
+                title = "Auto-expand Thinking",
+                subtitle = "Show reasoning blocks expanded by default instead of collapsed.",
+                checked = preferences.autoExpandThinking,
+                onCheckedChange = onToggleAutoExpandThinking,
+            )
+            HorizontalDivider(color = palette.line)
+            SettingsToggleRow(
+                title = "Auto-expand Tool Calls",
+                subtitle = "Automatically expand tool output boxes inside chat transcripts.",
+                checked = preferences.autoExpandTools,
+                onCheckedChange = onToggleAutoExpandTools,
+            )
+        }
+
+        // 5. Local Storage & Cache
+        SettingsCard(title = "Local Storage & Cache") {
+            SettingsInfoRow("Cached Chats", cachedSessionsCount.toString())
+            SettingsInfoRow("Cached Bots", cachedBotsCount.toString())
+            OutlinedButton(
+                onClick = {
+                    onClearLocalCache()
+                    statusNotice = "Local cache cleared and refreshed from Hermes."
+                },
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text("Clear Local Cache")
+            }
+        }
+
+        // 6. About & Diagnostics
+        SettingsCard(title = "About Conduit Android") {
+            SettingsInfoRow("Version", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            SettingsInfoRow("Package", BuildConfig.APPLICATION_ID)
+            SettingsInfoRow("Android SDK", "API ${Build.VERSION.SDK_INT} (Android ${Build.VERSION.RELEASE})")
+            Text(
+                text = "Unofficial community Android client (MIT License), inspired by and protocol-compatible with Hermes Conduit by kaishi00.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textTertiary,
+            )
+            OutlinedButton(
+                onClick = {
+                    val summary = buildString {
+                        appendLine("Conduit Android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                        appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                        appendLine("Host: ${preferences.hostUrl ?: "none"} (${preferences.authMode.wireName})")
+                        appendLine("Connection: $connectionState")
+                        appendLine("Hermes: ${diagnostics.hermesVersion ?: "unknown"} · Authority=${diagnostics.sessionAuthority}")
+                        appendLine("Plugin: ${diagnostics.pluginInstalled} (${diagnostics.pluginVersion ?: "n/a"}) · Groups=${diagnostics.groupsSupported}")
+                    }
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Conduit Diagnostics", summary))
+                    statusNotice = "Diagnostics copied to clipboard."
+                },
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text("Copy Diagnostics")
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun SettingsInfoRow(
+    label: String,
+    value: String,
+) {
+    val palette = LocalConduitPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textTertiary,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.textPrimary,
+        )
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val palette = LocalConduitPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = palette.textPrimary,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textTertiary,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
     }
 }
 

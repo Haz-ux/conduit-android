@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
+import androidx.compose.material3.adaptive.layout.PaneAdaptedValue
 import androidx.compose.material3.adaptive.navigation.NavigableListDetailPaneScaffold
 import androidx.compose.material3.adaptive.navigation.rememberListDetailPaneScaffoldNavigator
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
@@ -76,6 +77,9 @@ fun ConduitAppShell(
     val activeGroupRoom by repository.activeGroupRoom.collectAsStateWithLifecycle()
     val pendingNeedsYou by repository.pendingNeedsYou.collectAsStateWithLifecycle()
     val streamingTurn by repository.streamingTurn.collectAsStateWithLifecycle()
+    val modelProviders by repository.modelProviders.collectAsStateWithLifecycle()
+    val activeChatMeta by repository.activeChatMeta.collectAsStateWithLifecycle()
+    val hostDiagnostics by repository.hostDiagnostics.collectAsStateWithLifecycle()
 
     val listDetailNavigator = rememberListDetailPaneScaffoldNavigator<String>()
     val selectedKey = listDetailNavigator.currentDestination?.contentKey
@@ -117,7 +121,17 @@ fun ConduitAppShell(
                 ConduitDestination.entries.forEach { dest ->
                     item(
                         selected = currentDestination == dest,
-                        onClick = { currentDestination = dest },
+                        onClick = {
+                            currentDestination = dest
+                            if (dest == ConduitDestination.Settings) {
+                                scope.launch { runCatching { repository.refreshHostDiagnostics() } }
+                            }
+                            if (listDetailNavigator.scaffoldValue[ListDetailPaneScaffoldRole.List] == PaneAdaptedValue.Hidden) {
+                                scope.launch {
+                                    listDetailNavigator.navigateTo(ListDetailPaneScaffoldRole.List)
+                                }
+                            }
+                        },
                         icon = {
                             Icon(
                                 imageVector = dest.icon,
@@ -268,6 +282,9 @@ fun ConduitAppShell(
                             ConduitDestination.Settings -> SettingsPane(
                                 preferences = preferences,
                                 connectionState = connectionState,
+                                diagnostics = hostDiagnostics,
+                                cachedSessionsCount = activeSessions.size + archivedSessions.size,
+                                cachedBotsCount = bots.size,
                                 onToggleBackgroundListener = { enabled ->
                                     scope.launch { runCatching { repository.setBackgroundListenerEnabled(enabled) } }
                                 },
@@ -276,6 +293,21 @@ fun ConduitAppShell(
                                 },
                                 onSelectAccentPreset = { preset ->
                                     scope.launch { runCatching { repository.setAccentPreset(preset) } }
+                                },
+                                onSelectChatTextScale = { scale ->
+                                    scope.launch { runCatching { repository.setChatTextScale(scale) } }
+                                },
+                                onToggleAutoExpandThinking = { enabled ->
+                                    scope.launch { runCatching { repository.setAutoExpandThinking(enabled) } }
+                                },
+                                onToggleAutoExpandTools = { enabled ->
+                                    scope.launch { runCatching { repository.setAutoExpandTools(enabled) } }
+                                },
+                                onReconnectNow = {
+                                    scope.launch { runCatching { repository.reconnectFromSaved() } }
+                                },
+                                onClearLocalCache = {
+                                    scope.launch { runCatching { repository.clearLocalCache() } }
                                 },
                                 onDisconnect = {
                                     scope.launch { runCatching { repository.disconnectAndForget() } }
@@ -330,6 +362,11 @@ fun ConduitAppShell(
                                 profileName = activeProfile,
                                 messages = currentMessages,
                                 streamingTurn = streamingTurn?.takeIf { it.sessionId == resolvedSessionId },
+                                chatMeta = activeChatMeta,
+                                modelProviders = modelProviders,
+                                chatTextScale = preferences.chatTextScale,
+                                autoExpandThinking = preferences.autoExpandThinking,
+                                autoExpandTools = preferences.autoExpandTools,
                                 errorBanner = chatError,
                                 showBackButton = listDetailNavigator.canNavigateBack(),
                                 loadImageBytes = { path -> repository.loadHostImageBytes(path, profile = activeProfile) },
@@ -337,6 +374,40 @@ fun ConduitAppShell(
                                     scope.launch { listDetailNavigator.navigateBack() }
                                 },
                                 onDismissError = { chatError = null },
+                                onRefreshModels = {
+                                    scope.launch {
+                                        runCatching {
+                                            repository.refreshModelOptions(profile = activeProfile, forceRefresh = true)
+                                        }
+                                    }
+                                },
+                                onSelectModel = { model, provider, confirmed ->
+                                    try {
+                                        repository.switchChatModel(
+                                            sessionId = resolvedSessionId,
+                                            model = model,
+                                            provider = provider,
+                                            profile = activeProfile,
+                                            confirmed = confirmed,
+                                        )
+                                    } catch (t: Throwable) {
+                                        chatError = t.message ?: "Failed to switch model"
+                                        null
+                                    }
+                                },
+                                onSelectReasoning = { effort ->
+                                    scope.launch {
+                                        runCatching {
+                                            repository.switchChatReasoning(
+                                                sessionId = resolvedSessionId,
+                                                effort = effort,
+                                                profile = activeProfile,
+                                            )
+                                        }.onFailure { err ->
+                                            chatError = err.message ?: "Failed to change reasoning level"
+                                        }
+                                    }
+                                },
                                 onSendMessage = { text, attachments ->
                                     scope.launch {
                                         chatError = null

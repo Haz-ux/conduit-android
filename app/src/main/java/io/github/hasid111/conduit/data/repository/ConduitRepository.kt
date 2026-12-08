@@ -6,6 +6,7 @@ import io.github.hasid111.conduit.data.local.ChatSessionEntity
 import io.github.hasid111.conduit.data.local.ConduitDao
 import io.github.hasid111.conduit.data.local.ConduitPreferences
 import io.github.hasid111.conduit.data.local.SecureCredentialStore
+import io.github.hasid111.conduit.data.network.ActiveChatMeta
 import io.github.hasid111.conduit.data.network.ClassicServerRequest
 import io.github.hasid111.conduit.data.network.ClarifyQuestion
 import io.github.hasid111.conduit.data.network.ConduitJson
@@ -22,6 +23,10 @@ import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.HermesConnectionConfig
 import io.github.hasid111.conduit.data.network.HermesGatewayClient
 import io.github.hasid111.conduit.data.network.HermesProbeResult
+import io.github.hasid111.conduit.data.network.HermesStatusResponse
+import io.github.hasid111.conduit.data.network.HostDiagnostics
+import io.github.hasid111.conduit.data.network.ModelOptionsResultDto
+import io.github.hasid111.conduit.data.network.ModelProviderDto
 import io.github.hasid111.conduit.data.network.MutationSnapshotDto
 import io.github.hasid111.conduit.data.network.NeedsYouKind
 import io.github.hasid111.conduit.data.network.PendingNeedsYouItem
@@ -128,6 +133,17 @@ class ConduitRepository(
     private val _streamingTurn = MutableStateFlow<StreamingTurnState?>(null)
     val streamingTurn: StateFlow<StreamingTurnState?> = _streamingTurn.asStateFlow()
 
+    private val _modelProviders = MutableStateFlow<List<ModelProviderDto>>(emptyList())
+    val modelProviders: StateFlow<List<ModelProviderDto>> = _modelProviders.asStateFlow()
+
+    private val _activeChatMeta = MutableStateFlow(ActiveChatMeta())
+    val activeChatMeta: StateFlow<ActiveChatMeta> = _activeChatMeta.asStateFlow()
+
+    private val _hostDiagnostics = MutableStateFlow(HostDiagnostics())
+    val hostDiagnostics: StateFlow<HostDiagnostics> = _hostDiagnostics.asStateFlow()
+
+    private val modelConfirmTokens = ConcurrentHashMap<String, String>()
+
     @Volatile
     private var activeBaseUrl: String? = null
 
@@ -186,6 +202,166 @@ class ConduitRepository(
 
     suspend fun setAccentPreset(preset: ConduitAccentPreset) =
         credentialStore.setAccentPreset(preset)
+
+    suspend fun setChatTextScale(scale: Float) = credentialStore.setChatTextScale(scale)
+
+    suspend fun setAutoExpandThinking(enabled: Boolean) =
+        credentialStore.setAutoExpandThinking(enabled)
+
+    suspend fun setAutoExpandTools(enabled: Boolean) =
+        credentialStore.setAutoExpandTools(enabled)
+
+    suspend fun clearLocalCache() = withContext(Dispatchers.IO) {
+        imageCache.evictAll()
+        botAvatarCache.clear()
+        missingBotAvatars.clear()
+        dao.clearSessionsByArchive(false)
+        dao.clearSessionsByArchive(true)
+        dao.clearBots()
+        runCatching { refreshSessions(archived = false) }
+        runCatching { refreshBots() }
+    }
+
+    suspend fun refreshHostDiagnostics() = withContext(Dispatchers.IO) {
+        val baseUrl = activeBaseUrl ?: return@withContext
+        val statusVersion = runCatching {
+            val raw = authClient.getString(baseUrl, "/api/status")
+            ConduitJson.decodeFromString<HermesStatusResponse>(raw).version
+        }.getOrNull()
+
+        val pluginCaps = runCatching {
+            val raw = authClient.getString(baseUrl, "/api/plugins/conduit_push/capabilities")
+            ConduitJson.parseToJsonElement(raw) as? JsonObject
+        }.getOrNull()
+
+        _hostDiagnostics.value = HostDiagnostics(
+            hermesVersion = statusVersion,
+            sessionAuthority = gatewayClient.sessionAuthority.value,
+            pluginInstalled = pluginCaps != null,
+            pluginVersion = pluginCaps?.get("version").asStringOrNull(),
+            groupsSupported = _groupsSupported.value,
+        )
+    }
+
+    suspend fun refreshModelOptions(profile: String? = null, forceRefresh: Boolean = false) =
+        withContext(Dispatchers.IO) {
+            val params = buildJsonObject {
+                if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+                if (forceRefresh) put("refresh", true)
+            }
+            val result = runCatching {
+                gatewayClient.rpc("model.options", params, timeoutMillis = 20_000L)
+            }.getOrNull() ?: return@withContext
+
+            val parsed = runCatching {
+                ConduitJson.decodeFromJsonElement<ModelOptionsResultDto>(result)
+            }.getOrNull() ?: return@withContext
+
+            _modelProviders.value = parsed.providers
+            if (_activeChatMeta.value.model == null && !parsed.currentModel.isNullOrBlank()) {
+                _activeChatMeta.update {
+                    it.copy(
+                        model = parsed.currentModel,
+                        provider = parsed.currentProvider ?: it.provider,
+                    )
+                }
+            }
+        }
+
+    /**
+     * Switches the active chat's AI model. Returns a confirmation prompt string if Hermes guards
+     * an expensive model (`confirm_required == true`), or `null` once switched.
+     */
+    suspend fun switchChatModel(
+        sessionId: String?,
+        model: String,
+        provider: String,
+        profile: String? = null,
+        confirmed: Boolean = false,
+    ): String? = withContext(Dispatchers.IO) {
+        if (sessionId == null) {
+            _activeChatMeta.update {
+                it.copy(sessionId = null, model = model, provider = provider)
+            }
+            return@withContext null
+        }
+
+        val liveId = storedToLiveId[sessionId] ?: resumeForLiveId(sessionId, profile)
+        val isCanonical = gatewayClient.sessionAuthority.value
+        val tokenKey = "$liveId\n$model\n$provider"
+
+        if (isCanonical) {
+            val snap = activeBaseUrl?.let { fetchMutationSnapshot(it, sessionId, profile) }
+            val payload = buildJsonObject {
+                put("model", model)
+                put("provider", provider)
+                if (confirmed) {
+                    modelConfirmTokens[tokenKey]?.let { put("confirm", it) }
+                }
+            }
+            val params = buildJsonObject {
+                put("session_id", liveId)
+                put("request_id", UUID.randomUUID().toString())
+                put("operation", "model")
+                put("payload", payload)
+                put("expected_revision", snap?.runtimeRevision ?: 0L)
+                put("expected_generation", snap?.runtimeGeneration ?: 0L)
+                if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+            }
+            val res = gatewayClient.rpc("session.mutate", params) as? JsonObject
+            if (res?.get("confirm_required").asBooleanOrNull() == true) {
+                res?.get("confirm").asStringOrNull()?.let { modelConfirmTokens[tokenKey] = it }
+                return@withContext res?.get("confirm_message").asStringOrNull()
+                    ?: "Confirm switching to $model?"
+            }
+            modelConfirmTokens.remove(tokenKey)
+            _activeChatMeta.update {
+                it.copy(
+                    sessionId = sessionId,
+                    model = res?.get("model").asStringOrNull() ?: model,
+                    provider = provider,
+                )
+            }
+            return@withContext null
+        }
+
+        val params = buildJsonObject {
+            put("session_id", liveId)
+            put("key", "model")
+            put("value", "$model --provider $provider --session")
+            if (confirmed) put("confirm_expensive_model", true)
+            if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+        }
+        val res = gatewayClient.rpc("config.set", params) as? JsonObject
+        if (res?.get("confirm_required").asBooleanOrNull() == true) {
+            return@withContext res?.get("confirm_message").asStringOrNull()
+                ?: "Confirm switching to $model?"
+        }
+        _activeChatMeta.update {
+            it.copy(sessionId = sessionId, model = model, provider = provider)
+        }
+        null
+    }
+
+    suspend fun switchChatReasoning(
+        sessionId: String?,
+        effort: String,
+        profile: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        if (sessionId == null) {
+            _activeChatMeta.update { it.copy(sessionId = null, reasoning = effort) }
+            return@withContext
+        }
+        val liveId = storedToLiveId[sessionId] ?: resumeForLiveId(sessionId, profile)
+        val params = buildJsonObject {
+            put("session_id", liveId)
+            put("key", "reasoning")
+            put("value", effort)
+            if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+        }
+        gatewayClient.rpc("config.set", params)
+        _activeChatMeta.update { it.copy(sessionId = sessionId, reasoning = effort) }
+    }
 
     fun observeMessages(sessionId: String): Flow<List<ChatMessageEntity>> =
         dao.observeMessages(sessionId)
@@ -311,6 +487,14 @@ class ConduitRepository(
 
         val isRunning = result["running"].asBooleanOrNull() == true
         val execGen = result["execution_generation"].asLongOrNull()
+        val infoObj = result["info"] as? JsonObject
+        _activeChatMeta.value = ActiveChatMeta(
+            sessionId = sessionId,
+            model = infoObj?.get("model").asStringOrNull(),
+            provider = infoObj?.get("provider").asStringOrNull(),
+            reasoning = infoObj?.get("reasoning_effort").asStringOrNull()
+                ?: infoObj?.get("reasoning").asStringOrNull(),
+        )
         _streamingTurn.value = StreamingTurnState(
             sessionId = sessionId,
             isRunning = isRunning,
@@ -1077,10 +1261,16 @@ class ConduitRepository(
 
     private suspend fun createNewSession(profile: String?): Pair<String, String> {
         val isCanonical = gatewayClient.sessionAuthority.value
+        val draftMeta = _activeChatMeta.value.takeIf { it.sessionId == null }
         val params = buildJsonObject {
             put("source", if (isCanonical) "gui" else "desktop")
             if (!isCanonical) put("cols", 96)
             if (!profile.isNullOrBlank()) put("profile", profile)
+            draftMeta?.model?.let { put("model", it) }
+            draftMeta?.provider?.let { put("provider", it) }
+            draftMeta?.reasoning?.let {
+                put(if (isCanonical) "reasoning" else "reasoning_effort", it)
+            }
         }
         val result = gatewayClient.rpc("session.create", params) as? JsonObject
             ?: throw IOException("Hermes did not return a valid session from session.create")
@@ -1122,6 +1312,31 @@ class ConduitRepository(
                 refreshBots()
                 refreshGroups()
                 refreshPluginWaiting()
+                refreshModelOptions()
+                refreshHostDiagnostics()
+            }
+
+            "session.info" -> {
+                val rawSid = event.sessionId ?: return
+                val sid = resolveStoredId(rawSid)
+                val info = (event.payload["info"] as? JsonObject) ?: event.payload
+                val model = info["model"].asStringOrNull()
+                val provider = info["provider"].asStringOrNull()
+                val reasoning = info["reasoning_effort"].asStringOrNull() ?: info["reasoning"].asStringOrNull()
+                if (model != null || provider != null || reasoning != null) {
+                    _activeChatMeta.update { current ->
+                        if (current.sessionId == sid || current.sessionId == null) {
+                            current.copy(
+                                sessionId = sid,
+                                model = model ?: current.model,
+                                provider = provider ?: current.provider,
+                                reasoning = reasoning ?: current.reasoning,
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }
             }
 
             "sessions.changed", "session.title" -> {

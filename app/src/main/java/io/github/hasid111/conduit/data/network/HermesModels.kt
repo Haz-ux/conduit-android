@@ -340,6 +340,37 @@ data class GroupRoomDetailState(
     val lastCursor: Long = 0L,
 )
 
+@Serializable
+data class ModelProviderDto(
+    val slug: String,
+    val name: String,
+    val models: List<String> = emptyList(),
+    @SerialName("is_current") val isCurrent: Boolean? = null,
+    @SerialName("unavailable_models") val unavailableModels: List<String>? = null,
+)
+
+@Serializable
+data class ModelOptionsResultDto(
+    val providers: List<ModelProviderDto> = emptyList(),
+    @SerialName("current_model") val currentModel: String? = null,
+    @SerialName("current_provider") val currentProvider: String? = null,
+)
+
+data class ActiveChatMeta(
+    val sessionId: String? = null,
+    val model: String? = null,
+    val provider: String? = null,
+    val reasoning: String? = null,
+)
+
+data class HostDiagnostics(
+    val hermesVersion: String? = null,
+    val sessionAuthority: Boolean = false,
+    val pluginInstalled: Boolean = false,
+    val pluginVersion: String? = null,
+    val groupsSupported: Boolean = false,
+)
+
 object AuthProbeResolver {
     fun resolveSupportedModes(
         status: HermesStatusResponse,
