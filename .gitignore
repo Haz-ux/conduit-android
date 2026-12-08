@@ -1,0 +1,29 @@
+# Upstream reference clones (read-only local references)
+.reference/
+
+# Gradle & Android build outputs
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.log
+
+# Release signing secrets (never commit!)
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# Kotlin / KSP
+*.kotlin_module

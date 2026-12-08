@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Self-hosted Hermes Agent dashboards frequently run over LAN IPs (e.g. 192.168.x.x:9119)
+  or Tailscale private IPs / MagicDNS hostnames. Cleartext HTTP is permitted so LAN and
+  WireGuard-encrypted Tailscale connections work out of the box, and user-installed CAs
+  are trusted for self-signed HTTPS setups.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

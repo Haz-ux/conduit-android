@@ -1,0 +1,60 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle warm radial halo behind emblem -->
+    <path
+        android:fillColor="#22E0AB47"
+        android:pathData="M54,54m-31,0a31,31 0,1 1,62 0a31,31 0,1 1,-62 0" />
+
+    <!-- Stylized Conduit headset arch -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,54 C34,39 45,28 58,30 C67,31.5 72,38 72,46"
+        android:strokeColor="#E0AB47"
+        android:strokeLineCap="round"
+        android:strokeWidth="5.2" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M36.5,48 C39,38 47,31.5 57,32"
+        android:strokeColor="#FAD47A"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.8" />
+
+    <!-- Four parallel golden flowing conduit ribbons -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M52,50 C63,46 72,49 85,43"
+        android:strokeColor="#FAD47A"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M53,55 C64,53 73,56 86,51"
+        android:strokeColor="#E0AB47"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M52,60 C63,60 72,63 85,59"
+        android:strokeColor="#C99436"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M50,65 C61,67 71,70 83,67"
+        android:strokeColor="#E0AB47"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+
+    <!-- Glossy obsidian earcup node ringed in Conduit gold -->
+    <path
+        android:fillColor="#090A0E"
+        android:pathData="M43,57m-12.5,0a12.5,12.5 0,1 1,25 0a12.5,12.5 0,1 1,-25 0"
+        android:strokeColor="#E0AB47"
+        android:strokeWidth="3.6" />
+    <path
+        android:fillColor="#E0AB47"
+        android:pathData="M43,57m-4.2,0a4.2,4.2 0,1 1,8.4 0a4.2,4.2 0,1 1,-8.4 0" />
+</vector>
