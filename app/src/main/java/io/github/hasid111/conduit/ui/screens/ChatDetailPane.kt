@@ -50,11 +50,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -69,6 +71,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -98,7 +101,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -202,6 +207,10 @@ fun ChatDetailPane(
     vaultPrompts: List<SavedPromptItem> = emptyList(),
     onSaveVaultPrompt: (title: String, body: String) -> Unit = { _, _ -> },
     onDeleteVaultPrompt: (String) -> Unit = {},
+    pinnedMessageIds: Set<String> = emptySet(),
+    onTogglePinMessage: (String) -> Unit = {},
+    incomingShareUri: Uri? = null,
+    onConsumedShareUri: () -> Unit = {},
     onOpenBeside: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -216,6 +225,18 @@ fun ChatDetailPane(
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showVaultDialog by remember { mutableStateOf(false) }
+    var showPinnedDialog by remember { mutableStateOf(false) }
+    val queuedMessages = remember(sessionKey) { mutableStateListOf<String>() }
+    var wasRunning by remember(sessionKey) { mutableStateOf(false) }
+
+    LaunchedEffect(incomingShareUri) {
+        val uri = incomingShareUri ?: return@LaunchedEffect
+        val inspected = runCatching { AttachmentHelper.inspectUri(context, uri) }.getOrNull()
+        if (inspected != null) {
+            pendingAttachments = (pendingAttachments + inspected).take(8)
+        }
+        onConsumedShareUri()
+    }
     var pendingModelConfirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
@@ -330,6 +351,25 @@ fun ChatDetailPane(
 
     val listState = rememberLazyListState()
     val isRunning = streamingTurn?.isRunning == true
+    val pinnedInThisChat = remember(messages, pinnedMessageIds) {
+        messages.filter { it.id in pinnedMessageIds }
+    }
+    val showJumpToLatest by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 3 && lastVisible < total - 2
+        }
+    }
+
+    // Auto-dispatch next queued follow-up when the active turn completes
+    LaunchedEffect(isRunning, queuedMessages.size) {
+        if (wasRunning && !isRunning && queuedMessages.isNotEmpty()) {
+            val next = queuedMessages.removeAt(0)
+            onSendMessage(next, emptyList())
+        }
+        wasRunning = isRunning
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8),
@@ -507,6 +547,31 @@ fun ChatDetailPane(
 
             Spacer(Modifier.weight(1f))
 
+            if (pinnedInThisChat.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.accentContainer)
+                        .border(1.dp, palette.accentBorder, RoundedCornerShape(999.dp))
+                        .clickable { showPinnedDialog = true }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bookmark,
+                        contentDescription = "Pinned replies",
+                        tint = palette.accent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = pinnedInThisChat.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent,
+                    )
+                }
+            }
+
             if (onOpenBeside != null) {
                 IconButton(
                     onClick = onOpenBeside,
@@ -623,11 +688,14 @@ fun ChatDetailPane(
                 fontScale = baseDensity.fontScale * chatTextScale,
             )
         ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -652,8 +720,10 @@ fun ChatDetailPane(
                             reasoning = msg.reasoning,
                             autoExpandThinking = autoExpandThinking,
                             isSpeaking = speakingMessageId == msg.id,
+                            isPinned = msg.id in pinnedMessageIds,
                             showActions = true,
                             loadImageBytes = loadImageBytes,
+                            onTogglePin = { onTogglePinMessage(msg.id) },
                             onToggleSpeak = { plainText ->
                                 if (speakingMessageId == msg.id) {
                                     runCatching { tts.stop() }
@@ -732,6 +802,79 @@ fun ChatDetailPane(
                                     color = palette.working,
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            if (showJumpToLatest) {
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            val total = listState.layoutInfo.totalItemsCount
+                            if (total > 0) runCatching { listState.animateScrollToItem(total - 1) }
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(14.dp)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(palette.composerSurface)
+                        .border(1.dp, palette.accentBorder, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDownward,
+                        contentDescription = "Jump to latest",
+                        tint = palette.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+        }
+
+        // Queued follow-up messages dock
+        if (queuedMessages.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.cardSurface)
+                    .border(1.dp, palette.line, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "Queued (${queuedMessages.size}) · sends automatically when reply finishes",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                )
+                queuedMessages.forEachIndexed { idx, qText ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${idx + 1}. $qText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { queuedMessages.removeAt(idx) },
+                            modifier = Modifier.size(24.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove queued message",
+                                tint = palette.textTertiary,
+                                modifier = Modifier.size(14.dp),
+                            )
                         }
                     }
                 }
@@ -1062,6 +1205,26 @@ fun ChatDetailPane(
 
                 if (isRunning) {
                     if (draft.isNotBlank()) {
+                        IconButton(
+                            onClick = {
+                                val queuedText = draft.trim()
+                                draft = ""
+                                onDraftChanged("")
+                                queuedMessages.add(queuedText)
+                            },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(palette.accentContainer)
+                                .border(1.dp, palette.accentBorder, CircleShape),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlaylistAdd,
+                                contentDescription = "Queue follow-up message",
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 val steerText = draft.trim()
@@ -1476,6 +1639,64 @@ fun ChatDetailPane(
         }
     }
 
+    if (showPinnedDialog) {
+        AlertDialog(
+            onDismissRequest = { showPinnedDialog = false },
+            title = { Text("Pinned Replies (${pinnedInThisChat.size})") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(pinnedInThisChat, key = { it.id }) { pinnedMsg ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.cardSurface)
+                                    .border(1.dp, palette.line, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        showPinnedDialog = false
+                                        val idx = messages.indexOfFirst { it.id == pinnedMsg.id }
+                                        if (idx >= 0) {
+                                            scope.launch { runCatching { listState.animateScrollToItem(idx) } }
+                                        }
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = pinnedMsg.content.trim(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textPrimary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { onTogglePinMessage(pinnedMsg.id) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Unpin reply",
+                                        tint = palette.textTertiary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPinnedDialog = false }) { Text("Close") }
+            },
+        )
+    }
+
     if (showVaultDialog) {
         var newTitle by remember { mutableStateOf("") }
         var newBody by remember { mutableStateOf(draft) }
@@ -1663,8 +1884,10 @@ private fun AssistantEditorialMessage(
     reasoning: String?,
     autoExpandThinking: Boolean,
     isSpeaking: Boolean,
+    isPinned: Boolean = false,
     showActions: Boolean,
     loadImageBytes: suspend (String) -> ByteArray?,
+    onTogglePin: () -> Unit = {},
     onToggleSpeak: (String) -> Unit,
 ) {
     val palette = LocalConduitPalette.current
@@ -1799,6 +2022,27 @@ private fun AssistantEditorialMessage(
                         text = if (isSpeaking) "Stop" else "Read",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isSpeaking) palette.accent else palette.textQuaternary,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onTogglePin)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isPinned) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = if (isPinned) "Unpin reply" else "Pin reply",
+                        tint = if (isPinned) palette.accent else palette.textQuaternary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (isPinned) "Pinned" else "Pin",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isPinned) palette.accent else palette.textQuaternary,
                     )
                 }
             }

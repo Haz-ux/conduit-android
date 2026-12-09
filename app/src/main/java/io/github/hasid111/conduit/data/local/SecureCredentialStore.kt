@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import io.github.hasid111.conduit.data.network.ConduitJson
 import io.github.hasid111.conduit.data.network.HermesAuthMode
@@ -59,6 +60,8 @@ data class ConduitPreferences(
     val username: String? = null,
     val backgroundListenerEnabled: Boolean = false,
     val notifyInboxDeliveries: Boolean = true,
+    val appLockEnabled: Boolean = false,
+    val pinnedMessageIds: Set<String> = emptySet(),
     val themeMode: ThemeMode = ThemeMode.System,
     val accentPreset: ConduitAccentPreset = ConduitAccentPreset.Amber,
     val chatTextScale: Float = 1.0f,
@@ -83,6 +86,8 @@ class SecureCredentialStore(private val context: Context) {
             username = prefs[KEY_USERNAME],
             backgroundListenerEnabled = prefs[KEY_BG_LISTENER] ?: false,
             notifyInboxDeliveries = prefs[KEY_NOTIFY_INBOX] ?: true,
+            appLockEnabled = prefs[KEY_APP_LOCK] ?: false,
+            pinnedMessageIds = prefs[KEY_PINNED_MESSAGES] ?: emptySet(),
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs[KEY_THEME_MODE] ?: ThemeMode.System.name)
             }.getOrDefault(ThemeMode.System),
@@ -214,6 +219,18 @@ class SecureCredentialStore(private val context: Context) {
         dataStore.edit { it[KEY_NOTIFY_INBOX] = enabled }
     }
 
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_APP_LOCK] = enabled }
+    }
+
+    suspend fun togglePinnedMessage(messageId: String) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_PINNED_MESSAGES]?.toMutableSet() ?: mutableSetOf()
+            if (!current.add(messageId)) current.remove(messageId)
+            prefs[KEY_PINNED_MESSAGES] = current
+        }
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { it[KEY_THEME_MODE] = mode.name }
     }
@@ -286,6 +303,8 @@ class SecureCredentialStore(private val context: Context) {
         private val KEY_ENC_PASSWORD = stringPreferencesKey("enc_password")
         private val KEY_BG_LISTENER = booleanPreferencesKey("bg_listener_enabled")
         private val KEY_NOTIFY_INBOX = booleanPreferencesKey("notify_inbox_deliveries")
+        private val KEY_APP_LOCK = booleanPreferencesKey("app_lock_enabled")
+        private val KEY_PINNED_MESSAGES = stringSetPreferencesKey("pinned_message_ids")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_ACCENT_PRESET = stringPreferencesKey("accent_preset")
         private val KEY_CHAT_TEXT_SCALE = floatPreferencesKey("chat_text_scale")

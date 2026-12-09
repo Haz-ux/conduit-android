@@ -269,6 +269,12 @@ class ConduitRepository(
     suspend fun setNotifyInboxDeliveries(enabled: Boolean) =
         credentialStore.setNotifyInboxDeliveries(enabled)
 
+    suspend fun setAppLockEnabled(enabled: Boolean) =
+        credentialStore.setAppLockEnabled(enabled)
+
+    suspend fun togglePinnedMessage(messageId: String) =
+        credentialStore.togglePinnedMessage(messageId)
+
     suspend fun getKnownProfileNames(): List<String> = withContext(Dispatchers.IO) {
         runCatching { dao.observeBots().first().map { it.name } }.getOrDefault(emptyList())
     }

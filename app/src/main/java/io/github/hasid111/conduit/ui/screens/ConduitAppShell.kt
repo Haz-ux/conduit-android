@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hasid111.conduit.IncomingSharePayload
 import io.github.hasid111.conduit.data.local.ConduitPreferences
 import io.github.hasid111.conduit.data.repository.ConduitRepository
 import io.github.hasid111.conduit.ui.components.AttentionCountBadge
@@ -72,6 +73,8 @@ enum class ConduitDestination(
 fun ConduitAppShell(
     repository: ConduitRepository,
     preferences: ConduitPreferences,
+    incomingShare: IncomingSharePayload? = null,
+    onConsumeIncomingShare: () -> Unit = {},
 ) {
     val palette = LocalConduitPalette.current
     val scope = rememberCoroutineScope()
@@ -83,6 +86,7 @@ fun ConduitAppShell(
     var besideSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     var besideTitle by rememberSaveable { mutableStateOf("Pinned Chat") }
     var besideProfile by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingShareUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
     val connectionState by repository.connectionState.collectAsStateWithLifecycle()
     val activeSessions by repository.activeSessions.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -116,6 +120,21 @@ fun ConduitAppShell(
         if (bid.isNullOrBlank()) kotlinx.coroutines.flow.flowOf(emptyList())
         else repository.observeMessages(bid)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    LaunchedEffect(incomingShare?.id) {
+        val share = incomingShare ?: return@LaunchedEffect
+        currentDestination = ConduitDestination.Chats
+        activeTitle = "New Chat"
+        activeProfile = null
+        if (!share.text.isNullOrBlank()) {
+            repository.saveDraft(NEW_CHAT_KEY, share.text)
+        }
+        if (share.streamUri != null) {
+            pendingShareUri = share.streamUri
+        }
+        listDetailNavigator.navigateTo(ListDetailPaneScaffoldRole.Detail, NEW_CHAT_KEY)
+        onConsumeIncomingShare()
+    }
 
     LaunchedEffect(selectedKey) {
         chatError = null
@@ -398,6 +417,9 @@ fun ConduitAppShell(
                                 onToggleNotifyInbox = { enabled ->
                                     scope.launch { runCatching { repository.setNotifyInboxDeliveries(enabled) } }
                                 },
+                                onToggleAppLock = { enabled ->
+                                    scope.launch { runCatching { repository.setAppLockEnabled(enabled) } }
+                                },
                                 onSelectThemeMode = { mode ->
                                     scope.launch { runCatching { repository.setThemeMode(mode) } }
                                 },
@@ -652,6 +674,12 @@ fun ConduitAppShell(
                                 onDeleteVaultPrompt = { id ->
                                     scope.launch { runCatching { repository.deleteVaultPrompt(id) } }
                                 },
+                                pinnedMessageIds = preferences.pinnedMessageIds,
+                                onTogglePinMessage = { msgId ->
+                                    scope.launch { runCatching { repository.togglePinnedMessage(msgId) } }
+                                },
+                                incomingShareUri = if (resolvedSessionId == null) pendingShareUri else null,
+                                onConsumedShareUri = { pendingShareUri = null },
                                 onOpenBeside = if (isTabletExpanded && resolvedSessionId != null) {
                                     {
                                         besideSessionId = resolvedSessionId

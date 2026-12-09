@@ -86,6 +86,7 @@ fun SettingsPane(
     cachedBotsCount: Int,
     onToggleBackgroundListener: (Boolean) -> Unit,
     onToggleNotifyInbox: (Boolean) -> Unit = {},
+    onToggleAppLock: (Boolean) -> Unit = {},
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectAccentPreset: (ConduitAccentPreset) -> Unit,
     onSelectChatTextScale: (Float) -> Unit,
@@ -217,6 +218,13 @@ fun SettingsPane(
                 },
                 checked = preferences.notifyInboxDeliveries,
                 onCheckedChange = onToggleNotifyInbox,
+            )
+            HorizontalDivider(color = palette.line)
+            SettingsToggleRow(
+                title = "Biometric App Lock",
+                subtitle = "Require fingerprint, face unlock, or device PIN when opening Conduit.",
+                checked = preferences.appLockEnabled,
+                onCheckedChange = onToggleAppLock,
             )
         }
 
