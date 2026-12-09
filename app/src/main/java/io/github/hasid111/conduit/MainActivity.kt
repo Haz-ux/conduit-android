@@ -74,11 +74,6 @@ class MainActivity : ComponentActivity() {
         ActiveChatTracker.isAppInForeground = true
     }
 
-    override fun onStop() {
-        ActiveChatTracker.isAppInForeground = false
-        super.onStop()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
@@ -223,6 +218,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        ActiveChatTracker.isAppInForeground = false
         super.onStop()
         // Re-lock on backgrounding so biometric prompt runs when returning
         if (!isChangingConfigurations) {
