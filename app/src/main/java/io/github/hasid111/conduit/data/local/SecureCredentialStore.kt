@@ -58,6 +58,7 @@ data class SavedPromptItem(
 data class ProjectFolder(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
+    val icon: String = "📁",
     val hostPath: String? = null,
 )
 
@@ -254,10 +255,16 @@ class SecureCredentialStore(private val context: Context) {
         dataStore.edit { it[KEY_LIVE_VOICE_BACKEND] = pref }
     }
 
-    suspend fun createProjectFolder(name: String, hostPath: String?) {
+    suspend fun createProjectFolder(name: String, icon: String = "📁", hostPath: String? = null) {
         dataStore.edit { prefs ->
             val list = decodeProjectFolders(prefs[KEY_PROJECT_FOLDERS]).toMutableList()
-            list.add(ProjectFolder(name = name.trim(), hostPath = hostPath?.trim()?.takeIf { it.isNotEmpty() }))
+            list.add(
+                ProjectFolder(
+                    name = name.trim(),
+                    icon = icon.ifBlank { "📁" },
+                    hostPath = hostPath?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            )
             prefs[KEY_PROJECT_FOLDERS] = ConduitJson.encodeToString(ListSerializer(ProjectFolder.serializer()), list)
         }
     }
