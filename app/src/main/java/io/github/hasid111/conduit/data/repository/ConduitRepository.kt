@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -264,6 +265,13 @@ class ConduitRepository(
 
     suspend fun setBackgroundListenerEnabled(enabled: Boolean) =
         credentialStore.setBackgroundListenerEnabled(enabled)
+
+    suspend fun setNotifyInboxDeliveries(enabled: Boolean) =
+        credentialStore.setNotifyInboxDeliveries(enabled)
+
+    suspend fun getKnownProfileNames(): List<String> = withContext(Dispatchers.IO) {
+        runCatching { dao.observeBots().first().map { it.name } }.getOrDefault(emptyList())
+    }
 
     suspend fun setThemeMode(mode: ThemeMode) = credentialStore.setThemeMode(mode)
 

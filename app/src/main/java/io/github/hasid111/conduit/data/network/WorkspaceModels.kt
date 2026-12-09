@@ -90,12 +90,14 @@ data class InboxItem(
     val preview: String,
     val unread: Boolean,
     val running: Boolean,
+    val profile: String? = null,
 )
 
 data class InboxState(
     val items: List<InboxItem> = emptyList(),
     val unreadCount: Int = 0,
     val available: Boolean = true,
+    val usingCronFallback: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
 )

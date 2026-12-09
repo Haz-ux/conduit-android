@@ -131,7 +131,7 @@ fun WorkspacePane(
             WorkspaceSubTab.Tasks -> workspace.refreshKanban()
             WorkspaceSubTab.Schedule -> {
                 workspace.refreshCronJobs()
-                workspace.refreshInbox()
+                workspace.refreshInbox(botNames)
             }
             WorkspaceSubTab.Pulse -> workspace.refreshPulse()
             WorkspaceSubTab.Files -> workspace.refreshArtifacts()
@@ -164,7 +164,7 @@ fun WorkspacePane(
                             WorkspaceSubTab.Tasks -> workspace.refreshKanban()
                             WorkspaceSubTab.Schedule -> {
                                 workspace.refreshCronJobs()
-                                workspace.refreshInbox()
+                                workspace.refreshInbox(botNames)
                             }
                             WorkspaceSubTab.Pulse -> workspace.refreshPulse()
                             WorkspaceSubTab.Files -> workspace.refreshArtifacts()
@@ -248,6 +248,7 @@ fun WorkspacePane(
             )
             WorkspaceSubTab.Schedule -> ScheduleAndInboxSection(
                 workspace = workspace,
+                botNames = botNames,
                 jobs = cronJobs,
                 jobsLoading = cronLoading,
                 jobsError = cronError,
@@ -758,6 +759,7 @@ private fun KanbanTaskDetailDialog(
 @Composable
 private fun ScheduleAndInboxSection(
     workspace: WorkspaceRepository,
+    botNames: List<String>,
     jobs: List<CronJob>,
     jobsLoading: Boolean,
     jobsError: String?,
@@ -878,17 +880,41 @@ private fun ScheduleAndInboxSection(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (inbox.usingCronFallback) {
+                        item(key = "cron-fallback-banner") {
+                            Text(
+                                text = "Showing recent scheduled job runs across all profiles.",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textTertiary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     items(inbox.items, key = { it.sessionId }) { item ->
                         InboxDeliveryCard(
                             item = item,
                             onOpen = {
                                 if (item.unread) {
-                                    scope.launch { workspace.markInboxRead(item.sessionId, read = true) }
+                                    scope.launch {
+                                        workspace.markInboxRead(
+                                            sessionId = item.sessionId,
+                                            read = true,
+                                            profile = item.profile,
+                                            allProfiles = botNames,
+                                        )
+                                    }
                                 }
-                                onOpenSession(item.sessionId, item.jobName, null)
+                                onOpenSession(item.sessionId, item.jobName, item.profile)
                             },
                             onToggleRead = {
-                                scope.launch { workspace.markInboxRead(item.sessionId, read = item.unread) }
+                                scope.launch {
+                                    workspace.markInboxRead(
+                                        sessionId = item.sessionId,
+                                        read = item.unread,
+                                        profile = item.profile,
+                                        allProfiles = botNames,
+                                    )
+                                }
                             },
                         )
                     }
@@ -1105,7 +1131,11 @@ private fun InboxDeliveryCard(
                     color = palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
+                item.profile?.takeIf { it.isNotBlank() && it != "default" }?.let { prof ->
+                    Text("@$prof", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                }
                 if (item.running) {
                     Text("Running…", style = MaterialTheme.typography.labelSmall, color = palette.working)
                 }

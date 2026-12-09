@@ -19,9 +19,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.Collections
 
 /**
  * Opt-in Foreground Service that maintains a direct WebSocket listener to the user's
@@ -31,6 +35,9 @@ import kotlinx.serialization.json.jsonPrimitive
 class ConduitListenerService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val seenInboxIds = Collections.synchronizedSet(mutableSetOf<String>())
+    @Volatile
+    private var inboxSeeded = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -46,6 +53,18 @@ class ConduitListenerService : Service() {
         serviceScope.launch {
             repo.gatewayClient.events.collect { event ->
                 handleNotificationEvent(event)
+                if (event.type == "sessions.changed") {
+                    checkInboxForNewDeliveries(repo)
+                }
+            }
+        }
+
+        // Backstop poll every 60s for Inbox deliveries across all profiles
+        serviceScope.launch {
+            delay(5_000L)
+            while (isActive) {
+                checkInboxForNewDeliveries(repo)
+                delay(60_000L)
             }
         }
 
@@ -96,6 +115,31 @@ class ConduitListenerService : Service() {
     override fun onDestroy() {
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private suspend fun checkInboxForNewDeliveries(repo: io.github.hasid111.conduit.data.repository.ConduitRepository) {
+        val prefs = runCatching { repo.preferences.first() }.getOrNull() ?: return
+        if (!prefs.notifyInboxDeliveries) return
+        val profiles = repo.getKnownProfileNames()
+        runCatching { repo.workspace.refreshInbox(profiles) }
+        val items = repo.workspace.inbox.value.items
+        if (!inboxSeeded) {
+            items.forEach { seenInboxIds.add(it.sessionId) }
+            inboxSeeded = true
+            return
+        }
+        for (item in items) {
+            if (seenInboxIds.add(item.sessionId)) {
+                val profTag = item.profile?.takeIf { it.isNotBlank() && it != "default" }?.let { " · @$it" }.orEmpty()
+                postAlertNotification(
+                    channelId = ConduitApplication.CHANNEL_REPLIES,
+                    tag = "inbox-${item.sessionId}",
+                    notificationId = ("inbox-" + item.sessionId).hashCode(),
+                    title = "Inbox · ${item.jobName}$profTag",
+                    body = item.preview.ifBlank { "Scheduled job delivery ready in Conduit." }.take(240),
+                )
+            }
+        }
     }
 
     private fun handleNotificationEvent(event: GatewayEventEnvelope) {

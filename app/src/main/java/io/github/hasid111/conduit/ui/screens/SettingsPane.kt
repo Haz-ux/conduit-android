@@ -85,6 +85,7 @@ fun SettingsPane(
     cachedSessionsCount: Int,
     cachedBotsCount: Int,
     onToggleBackgroundListener: (Boolean) -> Unit,
+    onToggleNotifyInbox: (Boolean) -> Unit = {},
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectAccentPreset: (ConduitAccentPreset) -> Unit,
     onSelectChatTextScale: (Float) -> Unit,
@@ -205,6 +206,17 @@ fun SettingsPane(
                         ConduitListenerService.stop(context)
                     }
                 },
+            )
+            HorizontalDivider(color = palette.line)
+            SettingsToggleRow(
+                title = "Inbox & Scheduled Job Alerts",
+                subtitle = if (preferences.backgroundListenerEnabled) {
+                    "Notify when scheduled jobs deliver new items to your Inbox across all profiles."
+                } else {
+                    "Turn on Live WebSocket Listener above to receive Android alerts for Inbox deliveries."
+                },
+                checked = preferences.notifyInboxDeliveries,
+                onCheckedChange = onToggleNotifyInbox,
             )
         }
 

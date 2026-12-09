@@ -377,54 +377,141 @@ class WorkspaceRepository(
         return "$path${sep}profile=${enc(profile)}"
     }
 
-    suspend fun refreshInbox(profile: String? = null) = withContext(Dispatchers.IO) {
+    suspend fun refreshInbox(profiles: List<String> = emptyList()) = withContext(Dispatchers.IO) {
         _inbox.update { it.copy(loading = true, error = null) }
-        try {
-            val params = buildJsonObject {
-                put("limit", 200)
-                if (!profile.isNullOrBlank()) put("profile", profile)
+        val profileTargets = buildList {
+            add(null as String?)
+            profiles.map { it.trim() }
+                .filter { it.isNotEmpty() && it != "default" }
+                .distinct()
+                .forEach { add(it) }
+        }
+
+        val mergedById = LinkedHashMap<String, InboxItem>()
+        var anyRpcSucceeded = false
+        var allMissingRpc = true
+        var lastError: String? = null
+
+        for (prof in profileTargets) {
+            try {
+                val params = buildJsonObject {
+                    put("limit", 200)
+                    if (!prof.isNullOrBlank()) put("profile", prof)
+                }
+                val result = gatewayClient.rpc("inbox.list", params) as? JsonObject
+                anyRpcSucceeded = true
+                allMissingRpc = false
+                result?.array("items")?.forEach { el ->
+                    val row = el as? JsonObject ?: return@forEach
+                    val sid = row.str("session_id") ?: return@forEach
+                    val jobId = row.str("job_id") ?: ""
+                    val item = InboxItem(
+                        sessionId = sid,
+                        jobId = jobId,
+                        jobName = row.str("job_name")?.takeIf(String::isNotBlank) ?: jobId.ifBlank { sid },
+                        deliveredAtSec = row.long("delivered_at") ?: 0L,
+                        preview = row.str("preview") ?: "",
+                        unread = row.bool("unread") == true,
+                        running = row.bool("running") == true,
+                        profile = prof,
+                    )
+                    mergedById[sid] = item
+                }
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty().lowercase()
+                val missing = msg.contains("-32601") || msg.contains("method not found") || msg.contains("unknown method")
+                if (!missing) {
+                    allMissingRpc = false
+                    lastError = t.message ?: "Failed to load inbox"
+                }
             }
-            val result = gatewayClient.rpc("inbox.list", params) as? JsonObject
-            val items = result?.array("items")?.mapNotNull { el ->
-                val row = el as? JsonObject ?: return@mapNotNull null
-                val sid = row.str("session_id") ?: return@mapNotNull null
-                val jobId = row.str("job_id") ?: ""
-                InboxItem(
-                    sessionId = sid,
-                    jobId = jobId,
-                    jobName = row.str("job_name")?.takeIf(String::isNotBlank) ?: jobId.ifBlank { sid },
-                    deliveredAtSec = row.long("delivered_at") ?: 0L,
-                    preview = row.str("preview") ?: "",
-                    unread = row.bool("unread") == true,
-                    running = row.bool("running") == true,
-                )
-            } ?: emptyList()
-            val unread = result?.int("unread_count") ?: items.count { it.unread }
+        }
+
+        if (anyRpcSucceeded && mergedById.isNotEmpty()) {
+            val sorted = mergedById.values.sortedByDescending { it.deliveredAtSec }
             _inbox.value = InboxState(
-                items = items,
-                unreadCount = unread.coerceAtLeast(0),
+                items = sorted,
+                unreadCount = sorted.count { it.unread },
                 available = true,
+                usingCronFallback = false,
                 loading = false,
                 error = null,
             )
-        } catch (t: Throwable) {
-            val msg = t.message.orEmpty().lowercase()
-            if (msg.contains("-32601") || msg.contains("method not found") || msg.contains("unknown method")) {
-                _inbox.update { it.copy(available = false, loading = false, error = null) }
-            } else {
-                _inbox.update { it.copy(loading = false, error = t.message ?: "Failed to load inbox") }
-            }
+            return@withContext
+        }
+
+        // Fallback: if inbox.list isn't supported yet OR returned empty, surface recent scheduled job runs
+        val fallbackItems = loadCronRunsFallback()
+        if (fallbackItems.isNotEmpty()) {
+            _inbox.value = InboxState(
+                items = fallbackItems,
+                unreadCount = 0,
+                available = true,
+                usingCronFallback = true,
+                loading = false,
+                error = null,
+            )
+        } else if (anyRpcSucceeded) {
+            _inbox.value = InboxState(
+                items = emptyList(),
+                unreadCount = 0,
+                available = true,
+                usingCronFallback = false,
+                loading = false,
+                error = null,
+            )
+        } else if (allMissingRpc) {
+            _inbox.value = InboxState(
+                items = emptyList(),
+                unreadCount = 0,
+                available = false,
+                usingCronFallback = false,
+                loading = false,
+                error = null,
+            )
+        } else {
+            _inbox.update { it.copy(loading = false, error = lastError ?: "Failed to load inbox") }
         }
     }
 
-    suspend fun markInboxRead(sessionId: String, read: Boolean, profile: String? = null) = withContext(Dispatchers.IO) {
+    private suspend fun loadCronRunsFallback(): List<InboxItem> {
+        if (_cronJobs.value.isEmpty()) {
+            runCatching { refreshCronJobs() }
+        }
+        val jobs = _cronJobs.value.take(15)
+        if (jobs.isEmpty()) return emptyList()
+        val collected = mutableListOf<InboxItem>()
+        for (job in jobs) {
+            val runs = runCatching { loadCronJobRuns(job) }.getOrDefault(emptyList())
+            runs.take(5).forEach { run ->
+                val sid = run.sessionId ?: return@forEach
+                collected.add(
+                    InboxItem(
+                        sessionId = sid,
+                        jobId = job.id,
+                        jobName = run.title?.takeIf { it.isNotBlank() } ?: job.name,
+                        deliveredAtSec = (run.startedAtMillis ?: 0L) / 1000L,
+                        preview = run.preview.orEmpty(),
+                        unread = false,
+                        running = run.active,
+                        profile = run.profile ?: job.profile,
+                    )
+                )
+            }
+        }
+        return collected
+            .distinctBy { it.sessionId }
+            .sortedByDescending { it.deliveredAtSec }
+    }
+
+    suspend fun markInboxRead(sessionId: String, read: Boolean, profile: String? = null, allProfiles: List<String> = emptyList()) = withContext(Dispatchers.IO) {
         val params = buildJsonObject {
             put("session_id", sessionId)
             put("read", read)
-            if (!profile.isNullOrBlank()) put("profile", profile)
+            if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
         }
         runCatching { gatewayClient.rpc("inbox.read", params) }
-        refreshInbox(profile)
+        refreshInbox(allProfiles)
     }
 
     // =========================================================================

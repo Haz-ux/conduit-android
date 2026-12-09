@@ -395,6 +395,9 @@ fun ConduitAppShell(
                                 onToggleBackgroundListener = { enabled ->
                                     scope.launch { runCatching { repository.setBackgroundListenerEnabled(enabled) } }
                                 },
+                                onToggleNotifyInbox = { enabled ->
+                                    scope.launch { runCatching { repository.setNotifyInboxDeliveries(enabled) } }
+                                },
                                 onSelectThemeMode = { mode ->
                                     scope.launch { runCatching { repository.setThemeMode(mode) } }
                                 },

@@ -58,6 +58,7 @@ data class ConduitPreferences(
     val authMode: HermesAuthMode = HermesAuthMode.Open,
     val username: String? = null,
     val backgroundListenerEnabled: Boolean = false,
+    val notifyInboxDeliveries: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.System,
     val accentPreset: ConduitAccentPreset = ConduitAccentPreset.Amber,
     val chatTextScale: Float = 1.0f,
@@ -81,6 +82,7 @@ class SecureCredentialStore(private val context: Context) {
             authMode = HermesAuthMode.fromWire(prefs[KEY_AUTH_MODE]),
             username = prefs[KEY_USERNAME],
             backgroundListenerEnabled = prefs[KEY_BG_LISTENER] ?: false,
+            notifyInboxDeliveries = prefs[KEY_NOTIFY_INBOX] ?: true,
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs[KEY_THEME_MODE] ?: ThemeMode.System.name)
             }.getOrDefault(ThemeMode.System),
@@ -208,6 +210,10 @@ class SecureCredentialStore(private val context: Context) {
         dataStore.edit { it[KEY_BG_LISTENER] = enabled }
     }
 
+    suspend fun setNotifyInboxDeliveries(enabled: Boolean) {
+        dataStore.edit { it[KEY_NOTIFY_INBOX] = enabled }
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { it[KEY_THEME_MODE] = mode.name }
     }
@@ -279,6 +285,7 @@ class SecureCredentialStore(private val context: Context) {
         private val KEY_ENC_TOKEN = stringPreferencesKey("enc_token")
         private val KEY_ENC_PASSWORD = stringPreferencesKey("enc_password")
         private val KEY_BG_LISTENER = booleanPreferencesKey("bg_listener_enabled")
+        private val KEY_NOTIFY_INBOX = booleanPreferencesKey("notify_inbox_deliveries")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_ACCENT_PRESET = stringPreferencesKey("accent_preset")
         private val KEY_CHAT_TEXT_SCALE = floatPreferencesKey("chat_text_scale")
