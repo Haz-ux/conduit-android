@@ -66,6 +66,8 @@ import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -101,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import io.github.hasid111.conduit.data.local.BotProfileEntity
 import io.github.hasid111.conduit.data.local.ChatMessageEntity
 import io.github.hasid111.conduit.data.network.ActiveChatMeta
 import io.github.hasid111.conduit.data.network.AttachmentHelper
@@ -145,6 +148,7 @@ fun ChatDetailPane(
     initialDraft: String,
     title: String,
     profileName: String?,
+    bots: List<BotProfileEntity> = emptyList(),
     botHandles: List<String>,
     messages: List<ChatMessageEntity>,
     streamingTurn: StreamingTurnState?,
@@ -156,7 +160,9 @@ fun ChatDetailPane(
     errorBanner: String?,
     showBackButton: Boolean,
     hasBottomNavBar: Boolean = false,
+    loadAvatarBytes: (suspend (String) -> ByteArray?)? = null,
     loadImageBytes: suspend (String) -> ByteArray?,
+    onChangeNewChatProfile: ((profile: String?, displayName: String?) -> Unit)? = null,
     onDraftChanged: (String) -> Unit,
     onNewChatRequested: () -> Unit,
     onBack: () -> Unit,
@@ -285,24 +291,95 @@ fun ChatDetailPane(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(palette.glassSurface)
-                    .border(1.dp, palette.line, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                BotSquircleAvatar(name = profileName ?: "Hermes", size = 22.dp)
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val currentProfileSlug = profileName?.trim()?.takeIf { it.isNotEmpty() } ?: "default"
+            val matchedBot = remember(bots, currentProfileSlug) {
+                bots.firstOrNull { (if (it.isDefault) "default" else it.name) == currentProfileSlug }
+            }
+            var profilePickerExpanded by remember { mutableStateOf(false) }
+
+            Box(modifier = Modifier.weight(1f, fill = false)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.glassSurface)
+                        .border(1.dp, palette.line, RoundedCornerShape(999.dp))
+                        .then(
+                            if (onChangeNewChatProfile != null) {
+                                Modifier.clickable { profilePickerExpanded = true }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BotSquircleAvatar(
+                        name = matchedBot?.displayName ?: profileName ?: "Hermes",
+                        size = 22.dp,
+                        profileKey = currentProfileSlug,
+                        faceIndex = matchedBot?.faceIndex,
+                        loadAvatarBytes = loadAvatarBytes,
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onChangeNewChatProfile != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandMore,
+                            contentDescription = "Switch profile",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                if (onChangeNewChatProfile != null) {
+                    DropdownMenu(
+                        expanded = profilePickerExpanded,
+                        onDismissRequest = { profilePickerExpanded = false },
+                    ) {
+                        val defaultBot = bots.firstOrNull { it.isDefault || it.name == "default" }
+                        DropdownMenuItem(
+                            text = { Text(defaultBot?.displayName?.takeIf { it.isNotBlank() } ?: "Hermes (Default)") },
+                            leadingIcon = {
+                                BotSquircleAvatar(
+                                    name = defaultBot?.displayName ?: "Hermes",
+                                    size = 22.dp,
+                                    profileKey = "default",
+                                    faceIndex = defaultBot?.faceIndex,
+                                    loadAvatarBytes = loadAvatarBytes,
+                                )
+                            },
+                            onClick = {
+                                profilePickerExpanded = false
+                                onChangeNewChatProfile(null, null)
+                            },
+                        )
+                        bots.filterNot { it.isDefault || it.name == "default" }.forEach { bot ->
+                            DropdownMenuItem(
+                                text = { Text(bot.displayName.ifBlank { bot.name }) },
+                                leadingIcon = {
+                                    BotSquircleAvatar(
+                                        name = bot.displayName.ifBlank { bot.name },
+                                        size = 22.dp,
+                                        profileKey = bot.name,
+                                        faceIndex = bot.faceIndex,
+                                        loadAvatarBytes = loadAvatarBytes,
+                                    )
+                                },
+                                onClick = {
+                                    profilePickerExpanded = false
+                                    onChangeNewChatProfile(bot.name, bot.displayName.ifBlank { bot.name })
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.weight(1f))

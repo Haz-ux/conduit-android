@@ -180,8 +180,10 @@ fun ConduitAppShell(
                             ConduitDestination.Chats -> ChatsPane(
                                 activeSessions = activeSessions,
                                 archivedSessions = archivedSessions,
+                                bots = bots,
                                 selectedSessionId = selectedSessionId,
                                 connectionState = connectionState,
+                                loadAvatarBytes = { profile -> repository.loadBotAvatarBytes(profile) },
                                 onSearchServer = { q -> repository.searchSessions(q) },
                                 onSelectSession = { session ->
                                     activeTitle = session.title
@@ -203,9 +205,13 @@ fun ConduitAppShell(
                                         )
                                     }
                                 },
-                                onNewChat = {
-                                    activeTitle = "New Chat"
-                                    activeProfile = null
+                                onNewChat = { chosenProfile, chosenDisplayName ->
+                                    activeProfile = chosenProfile
+                                    activeTitle = if (chosenDisplayName.isNullOrBlank()) {
+                                        "New Chat"
+                                    } else {
+                                        "New Chat · $chosenDisplayName"
+                                    }
                                     scope.launch {
                                         listDetailNavigator.navigateTo(
                                             ListDetailPaneScaffoldRole.Detail,
@@ -457,6 +463,7 @@ fun ConduitAppShell(
                                 initialDraft = repository.getDraft(draftKey),
                                 title = activeTitle,
                                 profileName = activeProfile,
+                                bots = bots,
                                 botHandles = bots.map { if (it.isDefault || it.name == "default") "hermes" else it.name },
                                 messages = currentMessages,
                                 streamingTurn = streamingTurn?.takeIf { it.sessionId == resolvedSessionId },
@@ -468,7 +475,18 @@ fun ConduitAppShell(
                                 errorBanner = chatError,
                                 showBackButton = listDetailNavigator.canNavigateBack(),
                                 hasBottomNavBar = hasBottomNavBar,
+                                loadAvatarBytes = { profile -> repository.loadBotAvatarBytes(profile) },
                                 loadImageBytes = { path -> repository.loadHostImageBytes(path, profile = activeProfile) },
+                                onChangeNewChatProfile = if (resolvedSessionId == null) {
+                                    { chosenProfile, chosenDisplayName ->
+                                        activeProfile = chosenProfile
+                                        activeTitle = if (chosenDisplayName.isNullOrBlank()) {
+                                            "New Chat"
+                                        } else {
+                                            "New Chat · $chosenDisplayName"
+                                        }
+                                    }
+                                } else null,
                                 onDraftChanged = { text -> repository.saveDraft(draftKey, text) },
                                 onNewChatRequested = {
                                     activeTitle = "New Chat"
