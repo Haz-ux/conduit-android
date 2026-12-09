@@ -211,7 +211,7 @@ fun SettingsPane(
             SettingsToggleRow(
                 title = "Inbox & Scheduled Job Alerts",
                 subtitle = if (preferences.backgroundListenerEnabled) {
-                    "Notify when scheduled jobs deliver new items to your Inbox across all profiles."
+                    "Notify when scheduled jobs deliver new items to your Inbox across all agents."
                 } else {
                     "Turn on Live WebSocket Listener above to receive Android alerts for Inbox deliveries."
                 },

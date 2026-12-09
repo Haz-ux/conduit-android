@@ -454,7 +454,7 @@ fun ChatDetailPane(
                     if (onChangeNewChatProfile != null) {
                         Icon(
                             imageVector = Icons.Rounded.ExpandMore,
-                            contentDescription = "Switch profile",
+                            contentDescription = "Switch agent",
                             tint = palette.textSecondary,
                             modifier = Modifier.size(16.dp),
                         )

@@ -304,12 +304,12 @@ fun ChatsPane(
                     trailingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.ArrowDropDown,
-                            contentDescription = "Choose profile",
+                            contentDescription = "Choose agent",
                             modifier = Modifier.size(18.dp),
                         )
                     },
                     label = {
-                        Text(selectedProfileOption?.displayName ?: "All Profiles")
+                        Text(selectedProfileOption?.displayName ?: "All Agents")
                     },
                 )
 
@@ -318,7 +318,7 @@ fun ChatsPane(
                     onDismissRequest = { profileMenuExpanded = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("All Profiles (${activeSessions.size})") },
+                        text = { Text("All Agents (${activeSessions.size})") },
                         leadingIcon = {
                             Icon(
                                 imageVector = if (selectedProfileFilter == null) Icons.Rounded.Check else Icons.Rounded.Person,
@@ -496,7 +496,7 @@ fun ChatsPane(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Choose which profile to run this chat under:",
+                        text = "Choose which agent to run this chat under:",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textTertiary,
                     )
@@ -540,7 +540,7 @@ fun ChatsPane(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val sub = listOfNotNull(
-                                    if (!opt.isDefault) "@${opt.slug}" else "Default profile",
+                                    if (!opt.isDefault) "@${opt.slug}" else "Default agent",
                                     opt.model?.takeIf { it.isNotBlank() },
                                 ).joinToString(" · ")
                                 Text(

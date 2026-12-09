@@ -118,7 +118,7 @@ fun BotsPane(
                     color = palette.textPrimary,
                 )
                 Text(
-                    text = "Your Hermes profiles & group rooms",
+                    text = "Your Hermes agents & group rooms",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textTertiary,
                 )
@@ -385,7 +385,7 @@ fun BotsPane(
         AlertDialog(
             onDismissRequest = { deletingBot = null },
             title = { Text("Delete ${bot.displayName}?") },
-            text = { Text("Delete profile \"${bot.name}\" from your Hermes host? This cannot be undone.") },
+            text = { Text("Delete agent \"${bot.name}\" from your Hermes host? This cannot be undone.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -607,7 +607,7 @@ private fun BotEditorDialog(
                     OutlinedTextField(
                         value = slugName,
                         onValueChange = { slugName = it },
-                        label = { Text("Profile ID (slug)") },
+                        label = { Text("Agent ID (slug)") },
                         placeholder = { Text("code-reviewer") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),

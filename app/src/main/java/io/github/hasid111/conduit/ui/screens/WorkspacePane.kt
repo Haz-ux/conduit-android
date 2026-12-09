@@ -293,7 +293,7 @@ private fun KanbanTasksSection(
     if (!state.available) {
         EmptyPluginNotice(
             title = "Kanban plugin not detected",
-            body = "Install or enable Hermes' kanban plugin on your host to manage cross-profile task boards from Conduit.",
+            body = "Install or enable Hermes' kanban plugin on your host to manage cross-agent task boards from Conduit.",
         )
         return
     }
@@ -883,7 +883,7 @@ private fun ScheduleAndInboxSection(
                     if (inbox.usingCronFallback) {
                         item(key = "cron-fallback-banner") {
                             Text(
-                                text = "Showing recent scheduled job runs across all profiles.",
+                                text = "Showing recent scheduled job runs across all agents.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.textTertiary,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
