@@ -29,12 +29,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ThumbDown
@@ -102,6 +105,9 @@ enum class WorkspaceSubTab(val label: String, val icon: ImageVector) {
     Pulse("Pulse", Icons.Rounded.AutoAwesome),
     Files("Files", Icons.Rounded.FolderOpen),
     Mcp("MCP", Icons.Rounded.Hub),
+    Memory("Memory", Icons.Rounded.Psychology),
+    Skills("Skills", Icons.Rounded.Extension),
+    Usage("Usage", Icons.Rounded.BarChart),
 }
 
 @Composable
@@ -136,6 +142,9 @@ fun WorkspacePane(
             WorkspaceSubTab.Pulse -> workspace.refreshPulse()
             WorkspaceSubTab.Files -> workspace.refreshArtifacts()
             WorkspaceSubTab.Mcp -> workspace.refreshMcpServers()
+            WorkspaceSubTab.Memory -> workspace.refreshMemory()
+            WorkspaceSubTab.Skills -> workspace.refreshSkillsAndToolsets()
+            WorkspaceSubTab.Usage -> workspace.refreshUsage()
         }
     }
 
@@ -169,6 +178,9 @@ fun WorkspacePane(
                             WorkspaceSubTab.Pulse -> workspace.refreshPulse()
                             WorkspaceSubTab.Files -> workspace.refreshArtifacts()
                             WorkspaceSubTab.Mcp -> workspace.refreshMcpServers()
+                            WorkspaceSubTab.Memory -> workspace.refreshMemory()
+                            WorkspaceSubTab.Skills -> workspace.refreshSkillsAndToolsets()
+                            WorkspaceSubTab.Usage -> workspace.refreshUsage()
                         }
                     }
                 },
@@ -268,6 +280,9 @@ fun WorkspacePane(
                 onOpenSession = onOpenSession,
             )
             WorkspaceSubTab.Mcp -> McpServersSection(workspace = workspace)
+            WorkspaceSubTab.Memory -> AgentMemorySection(workspace = workspace, botNames = botNames)
+            WorkspaceSubTab.Skills -> SkillsAndToolsetsSection(workspace = workspace, botNames = botNames)
+            WorkspaceSubTab.Usage -> UsageAnalyticsSection(workspace = workspace, botNames = botNames)
         }
     }
 }

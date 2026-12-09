@@ -225,3 +225,70 @@ sealed interface McpTestResult {
     data class Success(val tools: List<McpToolInfo>) : McpTestResult
     data class Failed(val error: String) : McpTestResult
 }
+
+// --- Agent Memory, Skills, Toolsets & Usage (v0.3.0 Phase 9) ---
+
+data class AgentMemoryState(
+    val contextText: String = "",
+    val personalityText: String = "",
+    val canRecall: Boolean = false,
+    val available: Boolean = true,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
+data class HermesSkillItem(
+    val name: String,
+    val description: String = "",
+    val category: String = "",
+    val enabled: Boolean = true,
+    val provenance: String = "",
+    val usage: Int = 0,
+    val locked: Boolean? = null,
+)
+
+data class HermesToolsetItem(
+    val name: String,
+    val label: String,
+    val description: String = "",
+    val enabled: Boolean = false,
+    val configured: Boolean = true,
+    val tools: List<String> = emptyList(),
+)
+
+data class UsageTokensSummary(
+    val input: Long = 0L,
+    val output: Long = 0L,
+    val cacheRead: Long = 0L,
+    val reasoning: Long = 0L,
+    val estimatedCost: Double = 0.0,
+    val actualCost: Double = 0.0,
+    val sessions: Long = 0L,
+    val apiCalls: Long = 0L,
+) {
+    val totalIo: Long get() = input + output
+    val allTokens: Long get() = input + output + cacheRead
+    val resolvedCost: Double get() = if (actualCost > 0.0) actualCost else estimatedCost
+    val isEstimated: Boolean get() = actualCost <= 0.0
+}
+
+data class UsageDayPoint(
+    val day: String,
+    val usage: UsageTokensSummary,
+)
+
+data class ModelUsageRow(
+    val model: String,
+    val provider: String,
+    val usage: UsageTokensSummary,
+)
+
+data class UsageReportState(
+    val days: Int = 30,
+    val totals: UsageTokensSummary = UsageTokensSummary(),
+    val daily: List<UsageDayPoint> = emptyList(),
+    val models: List<ModelUsageRow> = emptyList(),
+    val available: Boolean = true,
+    val loading: Boolean = false,
+    val error: String? = null,
+)

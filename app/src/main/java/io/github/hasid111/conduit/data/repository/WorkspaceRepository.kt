@@ -1,5 +1,6 @@
 package io.github.hasid111.conduit.data.repository
 
+import io.github.hasid111.conduit.data.network.AgentMemoryState
 import io.github.hasid111.conduit.data.network.ArtifactItem
 import io.github.hasid111.conduit.data.network.ConduitJson
 import io.github.hasid111.conduit.data.network.CronJob
@@ -7,6 +8,8 @@ import io.github.hasid111.conduit.data.network.CronRun
 import io.github.hasid111.conduit.data.network.FilePreview
 import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.HermesGatewayClient
+import io.github.hasid111.conduit.data.network.HermesSkillItem
+import io.github.hasid111.conduit.data.network.HermesToolsetItem
 import io.github.hasid111.conduit.data.network.InboxItem
 import io.github.hasid111.conduit.data.network.InboxState
 import io.github.hasid111.conduit.data.network.KanbanBoardRow
@@ -18,11 +21,15 @@ import io.github.hasid111.conduit.data.network.KanbanTaskDetail
 import io.github.hasid111.conduit.data.network.McpServerItem
 import io.github.hasid111.conduit.data.network.McpTestResult
 import io.github.hasid111.conduit.data.network.McpToolInfo
+import io.github.hasid111.conduit.data.network.ModelUsageRow
 import io.github.hasid111.conduit.data.network.PluginCapabilitiesState
 import io.github.hasid111.conduit.data.network.PluginUpdateUiState
 import io.github.hasid111.conduit.data.network.PulseCard
 import io.github.hasid111.conduit.data.network.PulseFeedState
 import io.github.hasid111.conduit.data.network.PulseProposal
+import io.github.hasid111.conduit.data.network.UsageDayPoint
+import io.github.hasid111.conduit.data.network.UsageReportState
+import io.github.hasid111.conduit.data.network.UsageTokensSummary
 import io.github.hasid111.conduit.data.network.WorkspaceEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -106,6 +113,21 @@ class WorkspaceRepository(
 
     private val _mcpTestResults = MutableStateFlow<Map<String, McpTestResult>>(emptyMap())
     val mcpTestResults: StateFlow<Map<String, McpTestResult>> = _mcpTestResults.asStateFlow()
+
+    private val _memory = MutableStateFlow(AgentMemoryState())
+    val memory: StateFlow<AgentMemoryState> = _memory.asStateFlow()
+
+    private val _skills = MutableStateFlow<List<HermesSkillItem>>(emptyList())
+    val skills: StateFlow<List<HermesSkillItem>> = _skills.asStateFlow()
+
+    private val _toolsets = MutableStateFlow<List<HermesToolsetItem>>(emptyList())
+    val toolsets: StateFlow<List<HermesToolsetItem>> = _toolsets.asStateFlow()
+
+    private val _skillsLoading = MutableStateFlow(false)
+    val skillsLoading: StateFlow<Boolean> = _skillsLoading.asStateFlow()
+
+    private val _usage = MutableStateFlow(UsageReportState())
+    val usage: StateFlow<UsageReportState> = _usage.asStateFlow()
 
     // =========================================================================
     // Kanban Tasks (/api/plugins/kanban)
@@ -945,6 +967,214 @@ class WorkspaceRepository(
         gatewayClient.rpc("mcp.servers.add", params)
         refreshMcpServers(profile)
     }
+
+    // =========================================================================
+    // Agent Memory, Skills, Toolsets & Usage (v0.3.0 Phase 9)
+    // =========================================================================
+
+    suspend fun refreshMemory(profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: return@withContext
+        _memory.update { it.copy(loading = true, error = null) }
+        val suffix = profileQuery(profile)
+        try {
+            val memObj = parseObject(authClient.getString(baseUrl, "/api/plugins/conduit_push/memory/context$suffix"))
+            val persObj = runCatching {
+                parseObject(authClient.getString(baseUrl, "/api/plugins/conduit_push/personality$suffix"))
+            }.getOrNull()
+            val ctx = if (memObj.bool("ok") == true && memObj.bool("available") == true) {
+                memObj.str("context") ?: ""
+            } else ""
+            val pers = if (persObj?.bool("ok") == true && persObj.bool("available") == true) {
+                persObj.str("content") ?: persObj.str("personality") ?: ""
+            } else ""
+            _memory.value = AgentMemoryState(
+                contextText = ctx,
+                personalityText = pers,
+                canRecall = memObj.bool("recall") == true,
+                available = true,
+                loading = false,
+                error = null,
+            )
+        } catch (t: Throwable) {
+            if (isHttp404(t)) {
+                _memory.update { it.copy(available = false, loading = false, error = null) }
+            } else {
+                _memory.update { it.copy(loading = false, error = t.message ?: "Failed to load memory") }
+            }
+        }
+    }
+
+    suspend fun recallMemory(query: String, profile: String? = null): String = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: throw IOException("Not connected")
+        val suffix = profileQuery(profile)
+        val body = buildJsonObject { put("query", query.trim()) }
+        val obj = parseObject(authClient.postJson(baseUrl, "/api/plugins/conduit_push/memory/recall$suffix", body.toString()))
+        if (obj.bool("ok") == true && obj.bool("available") != false) {
+            obj.str("results") ?: "No matching memories found."
+        } else {
+            obj.str("detail") ?: obj.str("error") ?: obj.str("reason") ?: "Memory search unavailable."
+        }
+    }
+
+    suspend fun refreshSkillsAndToolsets(profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: return@withContext
+        _skillsLoading.value = true
+        val suffix = profileQuery(profile)
+        try {
+            val skillsEl = runCatching {
+                ConduitJson.parseToJsonElement(authClient.getString(baseUrl, "/api/skills$suffix"))
+            }.getOrNull()
+            val skillArr = when (skillsEl) {
+                is JsonArray -> skillsEl
+                is JsonObject -> skillsEl.array("skills")
+                else -> emptyList()
+            }
+            _skills.value = skillArr.mapNotNull { el ->
+                val row = el as? JsonObject ?: return@mapNotNull null
+                val name = row.str("name") ?: return@mapNotNull null
+                HermesSkillItem(
+                    name = name,
+                    description = row.str("description") ?: "",
+                    category = row.str("category") ?: "",
+                    enabled = row.bool("enabled") != false,
+                    provenance = row.str("provenance") ?: "",
+                    usage = row.int("usage") ?: 0,
+                    locked = row.bool("locked"),
+                )
+            }.distinctBy { it.name }.sortedBy { it.name.lowercase() }
+
+            val toolsEl = runCatching {
+                ConduitJson.parseToJsonElement(authClient.getString(baseUrl, "/api/tools/toolsets$suffix"))
+            }.getOrNull()
+            val toolArr = when (toolsEl) {
+                is JsonArray -> toolsEl
+                is JsonObject -> toolsEl.array("toolsets")
+                else -> emptyList()
+            }
+            _toolsets.value = toolArr.mapNotNull { el ->
+                val row = el as? JsonObject ?: return@mapNotNull null
+                val name = row.str("name") ?: return@mapNotNull null
+                HermesToolsetItem(
+                    name = name,
+                    label = row.str("label") ?: name,
+                    description = row.str("description") ?: "",
+                    enabled = row.bool("enabled") == true,
+                    configured = row.bool("configured") != false,
+                    tools = row.array("tools").mapNotNull { it.strOrNull() },
+                )
+            }.sortedBy { it.label.lowercase() }
+        } finally {
+            _skillsLoading.value = false
+        }
+    }
+
+    suspend fun setSkillEnabled(name: String, enabled: Boolean, profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: throw IOException("Not connected")
+        val suffix = profileQuery(profile)
+        val body = buildJsonObject {
+            put("name", name)
+            put("enabled", enabled)
+        }
+        authClient.putJson(baseUrl, "/api/skills/toggle$suffix", body.toString())
+        refreshSkillsAndToolsets(profile)
+    }
+
+    suspend fun setSkillLocked(name: String, locked: Boolean, profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: throw IOException("Not connected")
+        val suffix = profileQuery(profile)
+        val body = buildJsonObject {
+            put("name", name)
+            put("locked", locked)
+        }
+        authClient.putJson(baseUrl, "/api/skills/lock$suffix", body.toString())
+        refreshSkillsAndToolsets(profile)
+    }
+
+    suspend fun readSkillContent(name: String, profile: String? = null): String = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: throw IOException("Not connected")
+        val profPart = if (!profile.isNullOrBlank() && profile != "default") "&profile=${enc(profile)}" else ""
+        val obj = parseObject(authClient.getString(baseUrl, "/api/skills/content?name=${enc(name)}$profPart"))
+        obj.str("content") ?: "(No content)"
+    }
+
+    suspend fun setToolsetEnabled(name: String, enabled: Boolean, profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: throw IOException("Not connected")
+        val suffix = profileQuery(profile)
+        val body = buildJsonObject { put("enabled", enabled) }
+        authClient.putJson(baseUrl, "/api/tools/toolsets/${enc(name)}$suffix", body.toString())
+        refreshSkillsAndToolsets(profile)
+    }
+
+    suspend fun refreshUsage(days: Int = _usage.value.days, profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: return@withContext
+        _usage.update { it.copy(days = days, loading = true, error = null) }
+        val profPart = if (!profile.isNullOrBlank() && profile != "default") "&profile=${enc(profile)}" else ""
+        try {
+            val uObj = parseObject(authClient.getString(baseUrl, "/api/analytics/usage?days=$days$profPart"))
+            val mObj = runCatching {
+                parseObject(authClient.getString(baseUrl, "/api/analytics/models?days=$days$profPart"))
+            }.getOrNull()
+
+            val totalsObj = uObj["totals"] as? JsonObject
+            val totals = UsageTokensSummary(
+                input = totalsObj?.long("total_input") ?: 0L,
+                output = totalsObj?.long("total_output") ?: 0L,
+                cacheRead = totalsObj?.long("total_cache_read") ?: 0L,
+                reasoning = totalsObj?.long("total_reasoning") ?: 0L,
+                estimatedCost = totalsObj?.dbl("total_estimated_cost") ?: 0.0,
+                actualCost = totalsObj?.dbl("total_actual_cost") ?: 0.0,
+                sessions = totalsObj?.long("total_sessions") ?: 0L,
+                apiCalls = totalsObj?.long("total_api_calls") ?: 0L,
+            )
+
+            val daily = uObj.array("daily").mapNotNull { el ->
+                val row = el as? JsonObject ?: return@mapNotNull null
+                val day = row.str("day") ?: return@mapNotNull null
+                UsageDayPoint(day = day, usage = parseUsageRow(row))
+            }.sortedBy { it.day }
+
+            val modelRowsRaw = mObj?.array("models")?.takeIf { it.isNotEmpty() } ?: uObj.array("by_model")
+            val models = modelRowsRaw.mapNotNull { el ->
+                val row = el as? JsonObject ?: return@mapNotNull null
+                val model = row.str("model") ?: return@mapNotNull null
+                val provider = row.str("provider") ?: row.str("billing_provider") ?: ""
+                ModelUsageRow(model = model, provider = provider, usage = parseUsageRow(row))
+            }.sortedByDescending { it.usage.totalIo }
+
+            _usage.value = UsageReportState(
+                days = days,
+                totals = totals,
+                daily = daily,
+                models = models,
+                available = true,
+                loading = false,
+                error = null,
+            )
+        } catch (t: Throwable) {
+            if (isHttp404(t)) {
+                _usage.update { it.copy(available = false, loading = false, error = null) }
+            } else {
+                _usage.update { it.copy(loading = false, error = t.message ?: "Failed to load usage analytics") }
+            }
+        }
+    }
+
+    private fun parseUsageRow(row: JsonObject): UsageTokensSummary = UsageTokensSummary(
+        input = row.long("input_tokens") ?: 0L,
+        output = row.long("output_tokens") ?: 0L,
+        cacheRead = row.long("cache_read_tokens") ?: 0L,
+        reasoning = row.long("reasoning_tokens") ?: 0L,
+        estimatedCost = row.dbl("estimated_cost") ?: 0.0,
+        actualCost = row.dbl("actual_cost") ?: 0.0,
+        sessions = row.long("sessions") ?: 0L,
+        apiCalls = row.long("api_calls") ?: 0L,
+    )
+
+    private fun profileQuery(profile: String?): String =
+        if (!profile.isNullOrBlank() && profile != "default") "?profile=${enc(profile)}" else ""
+
+    private fun JsonObject.dbl(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull
 
     // =========================================================================
     // JSON & HTTP Helpers
