@@ -48,6 +48,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -1865,11 +1866,13 @@ private fun UserMessageBubble(
                         }
                     }
                 } else {
-                    Text(
-                        text = extracted.cleanedText,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = palette.bubbleInk,
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = extracted.cleanedText,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.bubbleInk,
+                        )
+                    }
                 }
             }
         }

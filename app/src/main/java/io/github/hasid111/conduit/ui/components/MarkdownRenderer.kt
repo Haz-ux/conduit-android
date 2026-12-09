@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
@@ -251,6 +252,7 @@ fun MarkdownText(
     val uriHandler = LocalUriHandler.current
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
 
+    SelectionContainer {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -450,6 +452,7 @@ fun MarkdownText(
                 }
             }
         }
+    }
     }
 }
 
