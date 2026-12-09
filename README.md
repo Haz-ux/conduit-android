@@ -36,10 +36,10 @@ Optional repository secrets for signed Release APKs on version tags:
 
 ### `v0.2.0` — Full Conduit Feature Parity Roadmap (In Order)
 - [x] **Phase 4 — Everyday Chat Power Features:** Message row actions (Copy, Share, Read Reply Aloud TTS), per-chat composer drafts, Slash command & `@bot` mention autocomplete, mid-turn Steer, YOLO mode, Context % & Compress Now, plus Markdown tables, LaTeX math, Mermaid diagrams, Diff cards, and interactive `::preview` HTML cards.
-- [x] **Phase 5 — Bot Management:** Create, edit, duplicate, and delete bots (name, model, description, and custom avatar upload from gallery).
-- [ ] **Phase 6 — Workspace, Automation & Productivity Tabs:** Tasks (Kanban board), Scheduled Jobs (Cron) & Inbox deliveries, Pulse briefings feed, Artifacts & Workspace/Chat Folder browser, and 1-tap Conduit Plugin updater in Settings.
-- [ ] **Phase 7 — Voice & Live Calls:** Composer mic dictation, voice messages, and real-time Live Voice calls (Gemini Live / Qwen Live / GPT-Live / Local Live via Conduit plugin) with audio level bars, speaker/mute, barge-in, and mid-call photo sharing.
-- [ ] **Phase 8 — Android-Native & Multi-Host Extras:** Android Home Screen Widgets (Glance), Shared Browser (in-app WebView with bot guard), Multi-Host switching, QR pairing with iPhone/Desktop, Cloudflare Access / proxy headers & OIDC/PKCE auth, Vault prompts, and Tablet/Foldable dual-chat ("Open Beside") + custom tab order.
+- [x] **Phase 5 — Bot Management:** Create, edit, duplicate, and delete bots (name, model, description, 12 premade Conduit starter robot face icons, and custom avatar upload from gallery), plus New Chat profile picker and Chats profile filter menu.
+- [x] **Phase 6 — Workspace, Automation & Productivity Tabs:** Tasks (Kanban board), Scheduled Jobs (Cron) & cross-profile Inbox deliveries with Android notification alerts, Pulse briefings feed, Artifacts & Host Folder browser, and 1-tap Conduit Plugin updater in Settings.
+- [x] **Phase 7 — Voice & Live Calls:** Composer mic dictation, voice messages with transcription, and real-time Live Voice calls (Gemini Live PCM WebSocket + Classic Hermes Voice fallback) with audio level bars, speaker/mute, barge-in, and mid-call photo sharing.
+- [x] **Phase 8 — Hermes v1.0 & Android-Native Power Features:** MCP Servers Command Center (`/api/mcp/servers` list, toggle, test, add), Multi-Host switching with Cloudflare Access / custom proxy headers & pairing links, Saved Prompt Vault, Tablet/Foldable dual-chat ("Open Beside"), and Android Home Screen Widget.
 
 ## License & Attribution
 
