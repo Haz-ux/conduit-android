@@ -118,6 +118,7 @@ fun WorkspacePane(
     botNames: List<String>,
     onOpenSession: (sessionId: String, title: String, profile: String?) -> Unit,
     onAskHermesFromBrowser: (String) -> Unit = {},
+    onFollowUpInboxInChat: (InboxItem) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
@@ -271,6 +272,7 @@ fun WorkspacePane(
                 jobsError = cronError,
                 inbox = inboxState,
                 onOpenSession = onOpenSession,
+                onFollowUpInboxInChat = onFollowUpInboxInChat,
             )
             WorkspaceSubTab.Pulse -> PulseFeedSection(
                 workspace = workspace,
@@ -786,6 +788,7 @@ private fun ScheduleAndInboxSection(
     jobsError: String?,
     inbox: io.github.hasid111.conduit.data.network.InboxState,
     onOpenSession: (sessionId: String, title: String, profile: String?) -> Unit,
+    onFollowUpInboxInChat: (InboxItem) -> Unit,
 ) {
     val palette = LocalConduitPalette.current
     val scope = rememberCoroutineScope()
@@ -936,6 +939,19 @@ private fun ScheduleAndInboxSection(
                                         allProfiles = botNames,
                                     )
                                 }
+                            },
+                            onFollowUpInChat = {
+                                if (item.unread) {
+                                    scope.launch {
+                                        workspace.markInboxRead(
+                                            sessionId = item.sessionId,
+                                            read = true,
+                                            profile = item.profile,
+                                            allProfiles = botNames,
+                                        )
+                                    }
+                                }
+                                onFollowUpInboxInChat(item)
                             },
                         )
                     }
@@ -1120,11 +1136,12 @@ private fun InboxDeliveryCard(
     item: InboxItem,
     onOpen: () -> Unit,
     onToggleRead: () -> Unit,
+    onFollowUpInChat: () -> Unit,
 ) {
     val palette = LocalConduitPalette.current
     val shape = RoundedCornerShape(ConduitRadii.Card)
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
@@ -1132,52 +1149,77 @@ private fun InboxDeliveryCard(
             .border(1.dp, if (item.unread) palette.accent.copy(alpha = 0.45f) else palette.line, shape)
             .clickable(onClick = onOpen)
             .padding(14.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (item.unread) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 6.dp)
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent),
-            )
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = item.jobName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                item.profile?.takeIf { it.isNotBlank() && it != "default" }?.let { prof ->
-                    Text("@$prof", style = MaterialTheme.typography.labelSmall, color = palette.accent)
-                }
-                if (item.running) {
-                    Text("Running…", style = MaterialTheme.typography.labelSmall, color = palette.working)
-                }
-            }
-            if (item.preview.isNotBlank()) {
-                Text(
-                    text = item.preview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (item.unread) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent),
                 )
             }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = item.jobName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    item.profile?.takeIf { it.isNotBlank() && it != "default" }?.let { prof ->
+                        Text("@$prof", style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                    }
+                    if (item.running) {
+                        Text("Running…", style = MaterialTheme.typography.labelSmall, color = palette.working)
+                    }
+                }
+                if (item.preview.isNotBlank()) {
+                    Text(
+                        text = item.preview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            IconButton(onClick = onToggleRead, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = if (item.unread) Icons.Rounded.MarkEmailRead else Icons.Rounded.MarkEmailUnread,
+                    contentDescription = if (item.unread) "Mark read" else "Mark unread",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
-        IconButton(onClick = onToggleRead, modifier = Modifier.size(34.dp)) {
-            Icon(
-                imageVector = if (item.unread) Icons.Rounded.MarkEmailRead else Icons.Rounded.MarkEmailUnread,
-                contentDescription = if (item.unread) "Mark read" else "Mark unread",
-                tint = palette.textSecondary,
-                modifier = Modifier.size(18.dp),
-            )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = onFollowUpInChat,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Chat,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Follow up in Chat", style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }

@@ -59,7 +59,7 @@ class ConduitListenerService : Service() {
 
         serviceScope.launch {
             repo.gatewayClient.events.collect { event ->
-                handleNotificationEvent(event)
+                handleNotificationEvent(event, repo)
                 if (event.type == "sessions.changed") {
                     checkSessionsForNewMessages(repo)
                     checkInboxForNewDeliveries(repo)
@@ -151,6 +151,9 @@ class ConduitListenerService : Service() {
             val lastDirect = recentDirectNotifyAt[s.id] ?: 0L
             if (now - lastDirect < 12_000L) continue
 
+            // Suppress chat notification if the user currently has this chat open in the foreground
+            if (ActiveChatTracker.isAnySessionActivelyOpen(repo.equivalentSessionIds(s.id))) continue
+
             val agentTag = s.profile?.takeIf { it.isNotBlank() && it != "default" }?.let { " · @$it" }.orEmpty()
             postAlertNotification(
                 channelId = ConduitApplication.CHANNEL_REPLIES,
@@ -187,7 +190,10 @@ class ConduitListenerService : Service() {
         }
     }
 
-    private fun handleNotificationEvent(event: GatewayEventEnvelope) {
+    private fun handleNotificationEvent(
+        event: GatewayEventEnvelope,
+        repo: io.github.hasid111.conduit.data.repository.ConduitRepository,
+    ) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         when (event.type) {
             "approval.request" -> {
@@ -248,6 +254,10 @@ class ConduitListenerService : Service() {
                     ?: buffered
                 if (text == "[SILENT]" || text == "NO_REPLY") return
                 recentDirectNotifyAt[sid] = System.currentTimeMillis()
+                repo.equivalentSessionIds(sid).forEach { eqId ->
+                    recentDirectNotifyAt[eqId] = System.currentTimeMillis()
+                }
+                if (ActiveChatTracker.isAnySessionActivelyOpen(repo.equivalentSessionIds(sid))) return
                 postAlertNotification(
                     channelId = ConduitApplication.CHANNEL_REPLIES,
                     tag = "turn-$sid",

@@ -305,6 +305,12 @@ class ConduitRepository(
         runCatching { dao.observeBots().first().map { it.name } }.getOrDefault(emptyList())
     }
 
+    fun equivalentSessionIds(sessionId: String): Set<String> = buildSet {
+        add(sessionId)
+        storedToLiveId[sessionId]?.let { add(it) }
+        liveToStoredId[sessionId]?.let { add(it) }
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) = credentialStore.setThemeMode(mode)
 
     suspend fun setAccentPreset(preset: ConduitAccentPreset) =

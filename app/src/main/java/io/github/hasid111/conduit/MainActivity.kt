@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
+import io.github.hasid111.conduit.service.ActiveChatTracker
 import io.github.hasid111.conduit.service.ConduitListenerService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -67,6 +68,16 @@ class MainActivity : ComponentActivity() {
 
     private val incomingShareState = mutableStateOf<IncomingSharePayload?>(null)
     private val unlockedState = mutableStateOf(false)
+
+    override fun onStart() {
+        super.onStart()
+        ActiveChatTracker.isAppInForeground = true
+    }
+
+    override fun onStop() {
+        ActiveChatTracker.isAppInForeground = false
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()

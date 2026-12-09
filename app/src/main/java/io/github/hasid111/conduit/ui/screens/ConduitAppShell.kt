@@ -29,6 +29,7 @@ import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hasid111.conduit.IncomingSharePayload
 import io.github.hasid111.conduit.data.local.ConduitPreferences
 import io.github.hasid111.conduit.data.repository.ConduitRepository
+import io.github.hasid111.conduit.service.ActiveChatTracker
 import io.github.hasid111.conduit.ui.components.AttentionCountBadge
 import io.github.hasid111.conduit.ui.components.LivingCanvas
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
@@ -147,6 +149,27 @@ fun ConduitAppShell(
             }.onFailure { err ->
                 chatError = err.message ?: "Failed to load chat session"
             }
+        }
+    }
+
+    val detailPaneVisible =
+        listDetailNavigator.scaffoldValue[ListDetailPaneScaffoldRole.Detail] == PaneAdaptedValue.Expanded
+
+    LaunchedEffect(detailPaneVisible, selectedSessionId, besideSessionId) {
+        val visibleIds = buildSet {
+            if (detailPaneVisible && !selectedSessionId.isNullOrBlank() && selectedSessionId != NEW_CHAT_KEY) {
+                addAll(repository.equivalentSessionIds(selectedSessionId))
+            }
+            if (detailPaneVisible && !besideSessionId.isNullOrBlank()) {
+                addAll(repository.equivalentSessionIds(besideSessionId!!))
+            }
+        }
+        ActiveChatTracker.openSessionIds = visibleIds
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            ActiveChatTracker.openSessionIds = emptySet()
         }
     }
 
@@ -401,6 +424,27 @@ fun ConduitAppShell(
                                     repository.saveDraft(NEW_CHAT_KEY, prompt)
                                     activeTitle = "New Chat"
                                     activeProfile = null
+                                    currentDestination = ConduitDestination.Chats
+                                    scope.launch {
+                                        listDetailNavigator.navigateTo(
+                                            ListDetailPaneScaffoldRole.Detail,
+                                            NEW_CHAT_KEY,
+                                        )
+                                    }
+                                },
+                                onFollowUpInboxInChat = { item ->
+                                    val followUpDraft = buildString {
+                                        append("Following up on Inbox item \"")
+                                        append(item.jobName)
+                                        append("\":\n")
+                                        if (item.preview.isNotBlank()) {
+                                            append(item.preview.trim())
+                                            append("\n\n")
+                                        }
+                                    }
+                                    repository.saveDraft(NEW_CHAT_KEY, followUpDraft)
+                                    activeProfile = item.profile?.takeIf { it.isNotBlank() && it != "default" }
+                                    activeTitle = "Follow-up · ${item.jobName}"
                                     currentDestination = ConduitDestination.Chats
                                     scope.launch {
                                         listDetailNavigator.navigateTo(
