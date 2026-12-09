@@ -57,14 +57,25 @@ jobs:
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Release APK
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Build Release APK (when release keystore is configured)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.has_keystore == 'true'
         env:
-          KEYSTORE_PATH: ${{ steps.signing.outputs.has_keystore == 'true' && 'release-keystore.jks' || '' }}
+          KEYSTORE_PATH: release-keystore.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
+
+      - name: Stage Release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          mkdir -p release-assets
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${{ steps.signing.outputs.has_keystore }}" = "true" ] && [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk "release-assets/conduit-android-${TAG}.apk"
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "release-assets/conduit-android-${TAG}.apk"
+          fi
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -72,5 +83,4 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+            release-assets/*.apk
