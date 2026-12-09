@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import io.github.hasid111.conduit.data.network.ConduitJson
 import io.github.hasid111.conduit.data.network.HermesAuthMode
 import io.github.hasid111.conduit.data.network.HermesConnectionConfig
 import io.github.hasid111.conduit.ui.theme.ConduitAccentPreset
@@ -18,8 +19,12 @@ import io.github.hasid111.conduit.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.encodeToString
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -27,6 +32,25 @@ import javax.crypto.spec.GCMParameterSpec
 
 private val Context.conduitDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "conduit_settings"
+)
+
+@Serializable
+data class SavedHostProfile(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val baseUrl: String,
+    val authModeWire: String = "open",
+    val username: String? = null,
+    val encryptedToken: String? = null,
+    val encryptedPassword: String? = null,
+    val customHeaders: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class SavedPromptItem(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val body: String,
 )
 
 data class ConduitPreferences(
@@ -39,6 +63,8 @@ data class ConduitPreferences(
     val chatTextScale: Float = 1.0f,
     val autoExpandThinking: Boolean = false,
     val autoExpandTools: Boolean = false,
+    val savedHosts: List<SavedHostProfile> = emptyList(),
+    val promptVault: List<SavedPromptItem> = emptyList(),
 )
 
 /**
@@ -64,33 +90,96 @@ class SecureCredentialStore(private val context: Context) {
             chatTextScale = prefs[KEY_CHAT_TEXT_SCALE] ?: 1.0f,
             autoExpandThinking = prefs[KEY_AUTO_EXPAND_THINKING] ?: false,
             autoExpandTools = prefs[KEY_AUTO_EXPAND_TOOLS] ?: false,
+            savedHosts = decodeSavedHosts(prefs[KEY_SAVED_HOSTS]),
+            promptVault = decodePrompts(prefs[KEY_PROMPT_VAULT]),
         )
     }
 
-    suspend fun saveConnection(config: HermesConnectionConfig) {
+    suspend fun saveConnection(
+        config: HermesConnectionConfig,
+        label: String? = null,
+        customHeaders: Map<String, String> = emptyMap(),
+    ) {
+        val encToken = config.token?.takeIf { it.isNotBlank() }?.let { encrypt(it) }
+        val encPass = config.password?.takeIf { it.isNotBlank() }?.let { encrypt(it) }
         dataStore.edit { prefs ->
             prefs[KEY_HOST_URL] = config.baseUrl
             prefs[KEY_AUTH_MODE] = config.authMode.wireName
 
-            if (config.username.isNullOrBlank()) {
-                prefs.remove(KEY_USERNAME)
-            } else {
-                prefs[KEY_USERNAME] = config.username
-            }
+            if (config.username.isNullOrBlank()) prefs.remove(KEY_USERNAME) else prefs[KEY_USERNAME] = config.username
+            if (encToken == null) prefs.remove(KEY_ENC_TOKEN) else prefs[KEY_ENC_TOKEN] = encToken
+            if (encPass == null) prefs.remove(KEY_ENC_PASSWORD) else prefs[KEY_ENC_PASSWORD] = encPass
 
-            if (config.token.isNullOrBlank()) {
-                prefs.remove(KEY_ENC_TOKEN)
-            } else {
-                prefs[KEY_ENC_TOKEN] = encrypt(config.token)
-            }
-
-            if (config.password.isNullOrBlank()) {
-                prefs.remove(KEY_ENC_PASSWORD)
-            } else {
-                prefs[KEY_ENC_PASSWORD] = encrypt(config.password)
-            }
+            val existing = decodeSavedHosts(prefs[KEY_SAVED_HOSTS]).toMutableList()
+            val idx = existing.indexOfFirst { it.baseUrl.equals(config.baseUrl, ignoreCase = true) }
+            val resolvedLabel = label?.takeIf { it.isNotBlank() }
+                ?: existing.getOrNull(idx)?.label
+                ?: config.baseUrl.removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val resolvedHeaders = customHeaders.ifEmpty { existing.getOrNull(idx)?.customHeaders ?: emptyMap() }
+            val entry = SavedHostProfile(
+                id = existing.getOrNull(idx)?.id ?: UUID.randomUUID().toString(),
+                label = resolvedLabel,
+                baseUrl = config.baseUrl,
+                authModeWire = config.authMode.wireName,
+                username = config.username,
+                encryptedToken = encToken,
+                encryptedPassword = encPass,
+                customHeaders = resolvedHeaders,
+            )
+            if (idx >= 0) existing[idx] = entry else existing.add(0, entry)
+            prefs[KEY_SAVED_HOSTS] = ConduitJson.encodeToString(ListSerializer(SavedHostProfile.serializer()), existing)
         }
     }
+
+    suspend fun loadSavedHostConfig(host: SavedHostProfile): Pair<HermesConnectionConfig, Map<String, String>> {
+        val cfg = HermesConnectionConfig(
+            baseUrl = host.baseUrl,
+            authMode = HermesAuthMode.fromWire(host.authModeWire),
+            token = host.encryptedToken?.let { decrypt(it) },
+            username = host.username,
+            password = host.encryptedPassword?.let { decrypt(it) },
+        )
+        return cfg to host.customHeaders
+    }
+
+    suspend fun removeSavedHost(hostId: String) {
+        dataStore.edit { prefs ->
+            val updated = decodeSavedHosts(prefs[KEY_SAVED_HOSTS]).filterNot { it.id == hostId }
+            prefs[KEY_SAVED_HOSTS] = ConduitJson.encodeToString(ListSerializer(SavedHostProfile.serializer()), updated)
+        }
+    }
+
+    suspend fun saveVaultPrompt(title: String, body: String) {
+        dataStore.edit { prefs ->
+            val list = decodePrompts(prefs[KEY_PROMPT_VAULT]).toMutableList()
+            list.add(0, SavedPromptItem(title = title.trim(), body = body.trim()))
+            prefs[KEY_PROMPT_VAULT] = ConduitJson.encodeToString(ListSerializer(SavedPromptItem.serializer()), list)
+        }
+    }
+
+    suspend fun deleteVaultPrompt(promptId: String) {
+        dataStore.edit { prefs ->
+            val updated = decodePrompts(prefs[KEY_PROMPT_VAULT]).filterNot { it.id == promptId }
+            prefs[KEY_PROMPT_VAULT] = ConduitJson.encodeToString(ListSerializer(SavedPromptItem.serializer()), updated)
+        }
+    }
+
+    suspend fun loadActiveCustomHeaders(): Map<String, String> {
+        val prefs = dataStore.data.first()
+        val url = prefs[KEY_HOST_URL] ?: return emptyMap()
+        return decodeSavedHosts(prefs[KEY_SAVED_HOSTS])
+            .firstOrNull { it.baseUrl.equals(url, ignoreCase = true) }
+            ?.customHeaders
+            ?: emptyMap()
+    }
+
+    private fun decodeSavedHosts(raw: String?): List<SavedHostProfile> =
+        if (raw.isNullOrBlank()) emptyList()
+        else runCatching { ConduitJson.decodeFromString(ListSerializer(SavedHostProfile.serializer()), raw) }.getOrDefault(emptyList())
+
+    private fun decodePrompts(raw: String?): List<SavedPromptItem> =
+        if (raw.isNullOrBlank()) emptyList()
+        else runCatching { ConduitJson.decodeFromString(ListSerializer(SavedPromptItem.serializer()), raw) }.getOrDefault(emptyList())
 
     suspend fun loadSavedConnection(): HermesConnectionConfig? {
         val prefs = dataStore.data.first()
@@ -195,5 +284,7 @@ class SecureCredentialStore(private val context: Context) {
         private val KEY_CHAT_TEXT_SCALE = floatPreferencesKey("chat_text_scale")
         private val KEY_AUTO_EXPAND_THINKING = booleanPreferencesKey("auto_expand_thinking")
         private val KEY_AUTO_EXPAND_TOOLS = booleanPreferencesKey("auto_expand_tools")
+        private val KEY_SAVED_HOSTS = stringPreferencesKey("saved_hosts_json")
+        private val KEY_PROMPT_VAULT = stringPreferencesKey("prompt_vault_json")
     }
 }

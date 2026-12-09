@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.Pause
@@ -85,6 +86,8 @@ import io.github.hasid111.conduit.data.network.FilePreview
 import io.github.hasid111.conduit.data.network.InboxItem
 import io.github.hasid111.conduit.data.network.KanbanTask
 import io.github.hasid111.conduit.data.network.KanbanTaskDetail
+import io.github.hasid111.conduit.data.network.McpServerItem
+import io.github.hasid111.conduit.data.network.McpTestResult
 import io.github.hasid111.conduit.data.network.PulseCard
 import io.github.hasid111.conduit.data.network.WorkspaceEntry
 import io.github.hasid111.conduit.data.repository.WorkspaceRepository
@@ -98,6 +101,7 @@ enum class WorkspaceSubTab(val label: String, val icon: ImageVector) {
     Schedule("Schedule", Icons.Rounded.Schedule),
     Pulse("Pulse", Icons.Rounded.AutoAwesome),
     Files("Files", Icons.Rounded.FolderOpen),
+    Mcp("MCP", Icons.Rounded.Hub),
 }
 
 @Composable
@@ -131,6 +135,7 @@ fun WorkspacePane(
             }
             WorkspaceSubTab.Pulse -> workspace.refreshPulse()
             WorkspaceSubTab.Files -> workspace.refreshArtifacts()
+            WorkspaceSubTab.Mcp -> workspace.refreshMcpServers()
         }
     }
 
@@ -163,6 +168,7 @@ fun WorkspacePane(
                             }
                             WorkspaceSubTab.Pulse -> workspace.refreshPulse()
                             WorkspaceSubTab.Files -> workspace.refreshArtifacts()
+                            WorkspaceSubTab.Mcp -> workspace.refreshMcpServers()
                         }
                     }
                 },
@@ -260,6 +266,7 @@ fun WorkspacePane(
                 artifactsLoading = artifactsLoading,
                 onOpenSession = onOpenSession,
             )
+            WorkspaceSubTab.Mcp -> McpServersSection(workspace = workspace)
         }
     }
 }
@@ -1727,6 +1734,237 @@ private fun FilesAndArtifactsSection(
             text = { Text(err) },
             confirmButton = { TextButton(onClick = { previewError = null }) { Text("OK") } },
         )
+    }
+}
+
+// =============================================================================
+// 5. MCP Servers Command Center (Hermes v1.0)
+// =============================================================================
+
+@Composable
+private fun McpServersSection(workspace: WorkspaceRepository) {
+    val palette = LocalConduitPalette.current
+    val scope = rememberCoroutineScope()
+    val servers by workspace.mcpServers.collectAsStateWithLifecycle()
+    val loading by workspace.mcpLoading.collectAsStateWithLifecycle()
+    val available by workspace.mcpAvailable.collectAsStateWithLifecycle()
+    val testResults by workspace.mcpTestResults.collectAsStateWithLifecycle()
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    if (!available) {
+        EmptyPluginNotice(
+            title = "MCP endpoint not available",
+            body = "Upgrade your Hermes host to v1.0+ to manage MCP servers directly from Conduit.",
+        )
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "${servers.size} MCP server(s)",
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.textSecondary,
+            )
+            Button(
+                onClick = { showAddDialog = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.bubbleTop,
+                    contentColor = palette.bubbleInk,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add MCP", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+
+        if (loading && servers.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = palette.accent)
+            }
+        } else if (servers.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No MCP servers configured yet.", style = MaterialTheme.typography.bodyMedium, color = palette.textTertiary)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(servers, key = { it.name }) { server ->
+                    McpServerCard(
+                        server = server,
+                        testResult = testResults[server.name],
+                        onToggleEnabled = { enabled ->
+                            scope.launch { runCatching { workspace.setMcpServerEnabled(server.name, enabled) } }
+                        },
+                        onTest = {
+                            scope.launch { workspace.testMcpServer(server.name) }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        var name by remember { mutableStateOf("") }
+        var url by remember { mutableStateOf("") }
+        var command by remember { mutableStateOf("") }
+        var token by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("Add MCP Server") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Server name (slug)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("HTTP/SSE URL (for remote MCP)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = command,
+                        onValueChange = { command = it },
+                        label = { Text("OR stdio command (e.g. npx -y ...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = token,
+                        onValueChange = { token = it },
+                        label = { Text("Bearer token (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = name.isNotBlank() && (url.isNotBlank() || command.isNotBlank()),
+                    onClick = {
+                        showAddDialog = false
+                        scope.launch {
+                            runCatching {
+                                workspace.addMcpServer(
+                                    name = name,
+                                    url = url.takeIf { it.isNotBlank() },
+                                    command = command.takeIf { it.isNotBlank() },
+                                    token = token.takeIf { it.isNotBlank() },
+                                )
+                            }
+                        }
+                    },
+                ) { Text("Add") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun McpServerCard(
+    server: McpServerItem,
+    testResult: McpTestResult?,
+    onToggleEnabled: (Boolean) -> Unit,
+    onTest: () -> Unit,
+) {
+    val palette = LocalConduitPalette.current
+    val shape = RoundedCornerShape(ConduitRadii.Card)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.cardSurface)
+            .border(1.dp, palette.line, shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(server.name, style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+                val meta = listOfNotNull(
+                    server.transport.takeIf { it.isNotBlank() },
+                    server.plugin.takeIf { it.isNotBlank() }?.let { "plugin: $it" },
+                ).joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(meta, style = MaterialTheme.typography.labelSmall, color = palette.accent)
+                }
+            }
+            Switch(
+                checked = server.enabled,
+                enabled = server.plugin.isBlank(),
+                onCheckedChange = onToggleEnabled,
+            )
+        }
+
+        if (server.runs.isNotBlank()) {
+            Text(
+                text = server.runs,
+                style = ConduitCodeTextStyle,
+                color = palette.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onTest,
+                enabled = testResult !is McpTestResult.Testing,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text(if (testResult is McpTestResult.Testing) "Testing…" else "Test Connection", style = MaterialTheme.typography.labelMedium)
+            }
+            when (testResult) {
+                is McpTestResult.Success -> Text(
+                    text = "OK · ${testResult.tools.size} tool(s)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.success,
+                )
+                is McpTestResult.Failed -> Text(
+                    text = testResult.error,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.danger,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                else -> Unit
+            }
+        }
     }
 }
 

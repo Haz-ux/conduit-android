@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -61,6 +62,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -71,6 +73,7 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Splitscreen
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -115,6 +118,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.hasid111.conduit.data.local.BotProfileEntity
 import io.github.hasid111.conduit.data.local.ChatMessageEntity
+import io.github.hasid111.conduit.data.local.SavedPromptItem
 import io.github.hasid111.conduit.data.network.ActiveChatMeta
 import io.github.hasid111.conduit.data.network.AttachmentHelper
 import io.github.hasid111.conduit.data.network.HermesAuthClient
@@ -153,6 +157,7 @@ private val SLASH_COMMANDS = listOf(
     "/compress" to "Compress conversation context now",
     "/model" to "Open AI model & reasoning picker",
     "/yolo" to "Toggle YOLO approval bypass mode",
+    "/vault" to "Open Saved Prompt Vault",
     "/stop" to "Stop the current reply",
 )
 
@@ -194,6 +199,10 @@ fun ChatDetailPane(
     onTranscribeAudio: (suspend (base64: String, mimeType: String) -> String)? = null,
     onProbeGeminiLive: (suspend () -> String?)? = null,
     onMintGeminiLive: (suspend () -> MintedGeminiLiveSession)? = null,
+    vaultPrompts: List<SavedPromptItem> = emptyList(),
+    onSaveVaultPrompt: (title: String, body: String) -> Unit = { _, _ -> },
+    onDeleteVaultPrompt: (String) -> Unit = {},
+    onOpenBeside: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
@@ -206,6 +215,7 @@ fun ChatDetailPane(
     var isCompressing by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
+    var showVaultDialog by remember { mutableStateOf(false) }
     var pendingModelConfirm by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
@@ -496,6 +506,24 @@ fun ChatDetailPane(
             }
 
             Spacer(Modifier.weight(1f))
+
+            if (onOpenBeside != null) {
+                IconButton(
+                    onClick = onOpenBeside,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(palette.glassSurface)
+                        .border(1.dp, palette.line, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Splitscreen,
+                        contentDescription = "Open beside",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
 
             if (authClient != null) {
                 IconButton(
@@ -1100,6 +1128,12 @@ fun ChatDetailPane(
                                 onToggleYolo(!chatMeta.yolo)
                                 return@IconButton
                             }
+                            if (toSend == "/vault") {
+                                draft = ""
+                                onDraftChanged("")
+                                showVaultDialog = true
+                                return@IconButton
+                            }
                             if (toSend.isNotEmpty() || toAttach.isNotEmpty()) {
                                 draft = ""
                                 onDraftChanged("")
@@ -1406,6 +1440,17 @@ fun ChatDetailPane(
                     },
                 )
                 ListItem(
+                    headlineContent = { Text("Prompt Vault", color = palette.textPrimary) },
+                    supportingContent = { Text("Insert or save reusable prompts", color = palette.textTertiary) },
+                    leadingContent = {
+                        Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = palette.accent)
+                    },
+                    modifier = Modifier.clickable {
+                        showAttachSheet = false
+                        showVaultDialog = true
+                    },
+                )
+                ListItem(
                     headlineContent = { Text("Voice message", color = palette.textPrimary) },
                     supportingContent = { Text("Record and send an audio clip with transcription", color = palette.textTertiary) },
                     leadingContent = {
@@ -1429,6 +1474,87 @@ fun ChatDetailPane(
                 )
             }
         }
+    }
+
+    if (showVaultDialog) {
+        var newTitle by remember { mutableStateOf("") }
+        var newBody by remember { mutableStateOf(draft) }
+        AlertDialog(
+            onDismissRequest = { showVaultDialog = false },
+            title = { Text("Prompt Vault") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (vaultPrompts.isEmpty()) {
+                        Text("No saved prompts yet. Save one below for 1-tap reuse.", style = MaterialTheme.typography.bodySmall, color = palette.textTertiary)
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(vaultPrompts, key = { it.id }) { p ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(palette.cardSurface)
+                                        .border(1.dp, palette.line, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            val merged = if (draft.isBlank()) p.body else "$draft\n${p.body}"
+                                            draft = merged
+                                            onDraftChanged(merged)
+                                            showVaultDialog = false
+                                        }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(p.title, style = MaterialTheme.typography.titleSmall, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(p.body, style = MaterialTheme.typography.bodySmall, color = palette.textTertiary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    IconButton(onClick = { onDeleteVaultPrompt(p.id) }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete prompt", tint = palette.danger, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = palette.line)
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        label = { Text("New prompt title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = newBody,
+                        onValueChange = { newBody = it },
+                        label = { Text("Prompt text") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (newTitle.isNotBlank() && newBody.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                onSaveVaultPrompt(newTitle, newBody)
+                                newTitle = ""
+                                newBody = ""
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                        ) { Text("Save to Vault") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVaultDialog = false }) { Text("Done") }
+            },
+        )
     }
 
     if (showLiveCallOverlay && authClient != null && onProbeGeminiLive != null && onMintGeminiLive != null) {

@@ -15,6 +15,9 @@ import io.github.hasid111.conduit.data.network.KanbanColumn
 import io.github.hasid111.conduit.data.network.KanbanComment
 import io.github.hasid111.conduit.data.network.KanbanTask
 import io.github.hasid111.conduit.data.network.KanbanTaskDetail
+import io.github.hasid111.conduit.data.network.McpServerItem
+import io.github.hasid111.conduit.data.network.McpTestResult
+import io.github.hasid111.conduit.data.network.McpToolInfo
 import io.github.hasid111.conduit.data.network.PluginCapabilitiesState
 import io.github.hasid111.conduit.data.network.PluginUpdateUiState
 import io.github.hasid111.conduit.data.network.PulseCard
@@ -91,6 +94,18 @@ class WorkspaceRepository(
 
     private val _pluginUpdateState = MutableStateFlow<PluginUpdateUiState>(PluginUpdateUiState.Idle)
     val pluginUpdateState: StateFlow<PluginUpdateUiState> = _pluginUpdateState.asStateFlow()
+
+    private val _mcpServers = MutableStateFlow<List<McpServerItem>>(emptyList())
+    val mcpServers: StateFlow<List<McpServerItem>> = _mcpServers.asStateFlow()
+
+    private val _mcpLoading = MutableStateFlow(false)
+    val mcpLoading: StateFlow<Boolean> = _mcpLoading.asStateFlow()
+
+    private val _mcpAvailable = MutableStateFlow(true)
+    val mcpAvailable: StateFlow<Boolean> = _mcpAvailable.asStateFlow()
+
+    private val _mcpTestResults = MutableStateFlow<Map<String, McpTestResult>>(emptyMap())
+    val mcpTestResults: StateFlow<Map<String, McpTestResult>> = _mcpTestResults.asStateFlow()
 
     // =========================================================================
     // Kanban Tasks (/api/plugins/kanban)
@@ -749,6 +764,99 @@ class WorkspaceRepository(
             }
             else -> PluginUpdateUiState.Updating(step, "Updating plugin ($step)…")
         }
+    }
+
+    // =========================================================================
+    // MCP Servers Command Center (Hermes v1.0 /api/mcp/servers)
+    // =========================================================================
+
+    suspend fun refreshMcpServers(profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: return@withContext
+        _mcpLoading.value = true
+        try {
+            val suffix = if (!profile.isNullOrBlank() && profile != "default") "?profile=${enc(profile)}" else ""
+            val obj = parseObject(authClient.getString(baseUrl, "/api/mcp/servers$suffix"))
+            val parsed = obj.array("servers").mapNotNull { el ->
+                val row = el as? JsonObject ?: return@mapNotNull null
+                val name = row.str("name") ?: return@mapNotNull null
+                val args = row.array("args").mapNotNull { it.strOrNull() }
+                val runs = row.str("url")
+                    ?: listOfNotNull(row.str("command"), *args.toTypedArray()).joinToString(" ").trim()
+                McpServerItem(
+                    name = name,
+                    transport = row.str("transport") ?: "",
+                    runs = runs,
+                    auth = row.str("auth") ?: "",
+                    enabled = row.bool("enabled") != false,
+                    plugin = if (row.str("source") == "plugin") (row.str("plugin") ?: "Plugin") else "",
+                )
+            }
+            _mcpServers.value = parsed
+            _mcpAvailable.value = true
+        } catch (t: Throwable) {
+            if (isHttp404(t)) {
+                _mcpAvailable.value = false
+            }
+        } finally {
+            _mcpLoading.value = false
+        }
+    }
+
+    suspend fun setMcpServerEnabled(name: String, enabled: Boolean, profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: throw IOException("Not connected")
+        val suffix = if (!profile.isNullOrBlank() && profile != "default") "?profile=${enc(profile)}" else ""
+        val body = buildJsonObject { put("enabled", enabled) }
+        authClient.putJson(baseUrl, "/api/mcp/servers/${enc(name)}/enabled$suffix", body.toString())
+        refreshMcpServers(profile)
+    }
+
+    suspend fun testMcpServer(name: String, profile: String? = null) = withContext(Dispatchers.IO) {
+        val baseUrl = baseUrlProvider() ?: return@withContext
+        _mcpTestResults.update { it + (name to McpTestResult.Testing) }
+        try {
+            val suffix = if (!profile.isNullOrBlank() && profile != "default") "?profile=${enc(profile)}" else ""
+            val obj = parseObject(authClient.postJson(baseUrl, "/api/mcp/servers/${enc(name)}/test$suffix", "{}"))
+            val result = if (obj.bool("ok") == true) {
+                val tools = obj.array("tools").mapNotNull { el ->
+                    val row = el as? JsonObject ?: return@mapNotNull null
+                    val toolName = row.str("name") ?: return@mapNotNull null
+                    McpToolInfo(name = toolName, description = row.str("description") ?: "")
+                }
+                McpTestResult.Success(tools)
+            } else {
+                McpTestResult.Failed(obj.str("error") ?: "Server test failed")
+            }
+            _mcpTestResults.update { it + (name to result) }
+        } catch (t: Throwable) {
+            _mcpTestResults.update { it + (name to McpTestResult.Failed(t.message ?: "Test failed")) }
+        }
+    }
+
+    suspend fun addMcpServer(
+        name: String,
+        url: String?,
+        command: String?,
+        token: String?,
+        profile: String? = null,
+    ) = withContext(Dispatchers.IO) {
+        val params = buildJsonObject {
+            put("name", name.trim())
+            if (!profile.isNullOrBlank() && profile != "default") put("profile", profile)
+            if (!url.isNullOrBlank()) {
+                put("url", url.trim())
+            } else if (!command.isNullOrBlank()) {
+                val parts = command.trim().split(Regex("\\s+"))
+                put("command", parts.first())
+                if (parts.size > 1) {
+                    put("args", kotlinx.serialization.json.buildJsonArray {
+                        parts.drop(1).forEach { add(JsonPrimitive(it)) }
+                    })
+                }
+            }
+            if (!token.isNullOrBlank()) put("token", token.trim())
+        }
+        gatewayClient.rpc("mcp.servers.add", params)
+        refreshMcpServers(profile)
     }
 
     // =========================================================================

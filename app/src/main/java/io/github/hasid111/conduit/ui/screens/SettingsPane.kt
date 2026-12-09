@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,8 +35,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +51,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.hasid111.conduit.BuildConfig
 import io.github.hasid111.conduit.data.local.ConduitPreferences
+import io.github.hasid111.conduit.data.local.SavedHostProfile
 import io.github.hasid111.conduit.data.network.GatewayConnectionState
+import io.github.hasid111.conduit.data.network.HermesAuthMode
+import io.github.hasid111.conduit.data.network.HermesConnectionConfig
+import io.github.hasid111.conduit.data.network.HermesUrlNormalizer
 import io.github.hasid111.conduit.data.network.HostDiagnostics
 import io.github.hasid111.conduit.data.network.PluginCapabilitiesState
 import io.github.hasid111.conduit.data.network.PluginUpdateUiState
@@ -84,6 +91,9 @@ fun SettingsPane(
     onToggleAutoExpandThinking: (Boolean) -> Unit,
     onToggleAutoExpandTools: (Boolean) -> Unit,
     onReconnectNow: () -> Unit,
+    onSwitchHost: (SavedHostProfile) -> Unit = {},
+    onAddHost: (config: HermesConnectionConfig, label: String, headers: Map<String, String>) -> Unit = { _, _, _ -> },
+    onRemoveHost: (String) -> Unit = {},
     onRefreshPluginCapabilities: () -> Unit = {},
     onRunPluginUpdate: (acceptScan: Boolean) -> Unit = {},
     onClearLocalCache: () -> Unit,
@@ -298,7 +308,188 @@ fun SettingsPane(
             }
         }
 
-        // 6. Conduit Plugin & 1-Tap Updater
+        // 6. Multi-Host Switching, Proxy Headers & Pairing
+        var showAddHostDialog by remember { mutableStateOf(false) }
+        SettingsCard(title = "Saved Hermes Hosts & Pairing") {
+            if (preferences.savedHosts.isEmpty()) {
+                Text(
+                    text = "Add multiple Hermes machines (LAN, Tailscale, or Cloudflare Access) to switch with one tap.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textTertiary,
+                )
+            } else {
+                preferences.savedHosts.forEach { host ->
+                    val isCurrent = host.baseUrl.equals(preferences.hostUrl, ignoreCase = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isCurrent) palette.accentContainer else palette.glassSurface)
+                            .border(
+                                width = 1.dp,
+                                color = if (isCurrent) palette.accentBorder else palette.line,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable(enabled = !isCurrent) {
+                                onSwitchHost(host)
+                                statusNotice = "Switched to ${host.label}."
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = host.label + if (isCurrent) " (Active)" else "",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isCurrent) palette.accent else palette.textPrimary,
+                            )
+                            Text(
+                                text = host.baseUrl + if (host.customHeaders.isNotEmpty()) " · ${host.customHeaders.size} header(s)" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textTertiary,
+                            )
+                        }
+                        if (!isCurrent) {
+                            TextButton(onClick = { onRemoveHost(host.id) }) {
+                                Text("Remove", color = palette.danger)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { showAddHostDialog = true },
+                    shape = RoundedCornerShape(999.dp),
+                ) { Text("Add Host / Headers") }
+
+                OutlinedButton(
+                    onClick = {
+                        val url = preferences.hostUrl.orEmpty()
+                        val pairLink = "conduit://pair?url=${android.net.Uri.encode(url)}&mode=${preferences.authMode.wireName}"
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Conduit Pairing Link", pairLink))
+                        statusNotice = "Pairing link copied to clipboard."
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                ) { Text("Copy Pair Link") }
+            }
+        }
+
+        if (showAddHostDialog) {
+            var label by remember { mutableStateOf("") }
+            var rawUrl by remember { mutableStateOf("") }
+            var authMode by remember { mutableStateOf(HermesAuthMode.Open) }
+            var token by remember { mutableStateOf("") }
+            var username by remember { mutableStateOf("") }
+            var password by remember { mutableStateOf("") }
+            var headersText by remember { mutableStateOf("") }
+
+            AlertDialog(
+                onDismissRequest = { showAddHostDialog = false },
+                title = { Text("Add Hermes Host") },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = label,
+                            onValueChange = { label = it },
+                            label = { Text("Label (e.g. Home Mac, Cloud VPS)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = rawUrl,
+                            onValueChange = { rawUrl = it },
+                            label = { Text("Host URL or conduit://pair link") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HermesAuthMode.entries.forEach { m ->
+                                FilterChip(
+                                    selected = authMode == m,
+                                    onClick = { authMode = m },
+                                    label = { Text(m.name) },
+                                )
+                            }
+                        }
+                        if (authMode == HermesAuthMode.Token) {
+                            OutlinedTextField(
+                                value = token,
+                                onValueChange = { token = it },
+                                label = { Text("Session Token") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (authMode == HermesAuthMode.Password) {
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = { Text("Username") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = { Text("Password") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = headersText,
+                            onValueChange = { headersText = it },
+                            label = { Text("Proxy / Cloudflare Access Headers (Key: Value per line)") },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = rawUrl.isNotBlank(),
+                        onClick = {
+                            val trimmed = rawUrl.trim()
+                            val parsedUrl = if (trimmed.startsWith("conduit://pair", ignoreCase = true)) {
+                                android.net.Uri.parse(trimmed).getQueryParameter("url").orEmpty()
+                            } else trimmed
+                            val normalized = runCatching { HermesUrlNormalizer.normalizeBaseUrl(parsedUrl) }.getOrNull()
+                            if (!normalized.isNullOrBlank()) {
+                                val headers = headersText.lines()
+                                    .mapNotNull { line ->
+                                        val idx = line.indexOf(':')
+                                        if (idx <= 0) null
+                                        else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
+                                    }
+                                    .filter { it.first.isNotEmpty() && it.second.isNotEmpty() }
+                                    .toMap()
+                                val cfg = HermesConnectionConfig(
+                                    baseUrl = normalized,
+                                    authMode = authMode,
+                                    token = token.takeIf { it.isNotBlank() },
+                                    username = username.takeIf { it.isNotBlank() },
+                                    password = password.takeIf { it.isNotBlank() },
+                                )
+                                onAddHost(cfg, label.ifBlank { normalized.removePrefix("https://").removePrefix("http://") }, headers)
+                                showAddHostDialog = false
+                            }
+                        },
+                    ) { Text("Connect & Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddHostDialog = false }) { Text("Cancel") }
+                },
+            )
+        }
+
+        // 7. Conduit Plugin & 1-Tap Updater
         SettingsCard(title = "Conduit Plugin") {
             val verText = when (pluginCapabilities.state) {
                 "reported" -> pluginCapabilities.loadedVersion ?: pluginCapabilities.version ?: "Installed"

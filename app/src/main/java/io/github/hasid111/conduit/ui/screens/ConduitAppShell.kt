@@ -1,9 +1,13 @@
 package io.github.hasid111.conduit.ui.screens
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -37,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hasid111.conduit.data.local.ConduitPreferences
 import io.github.hasid111.conduit.data.repository.ConduitRepository
@@ -75,6 +80,9 @@ fun ConduitAppShell(
     var activeProfile by rememberSaveable { mutableStateOf<String?>(null) }
     var activeTitle by rememberSaveable { mutableStateOf("New Chat") }
     var chatError by remember { mutableStateOf<String?>(null) }
+    var besideSessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var besideTitle by rememberSaveable { mutableStateOf("Pinned Chat") }
+    var besideProfile by rememberSaveable { mutableStateOf<String?>(null) }
 
     val connectionState by repository.connectionState.collectAsStateWithLifecycle()
     val activeSessions by repository.activeSessions.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -101,6 +109,12 @@ fun ConduitAppShell(
         } else {
             repository.observeMessages(selectedSessionId)
         }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val besideMessages by remember(besideSessionId) {
+        val bid = besideSessionId
+        if (bid.isNullOrBlank()) kotlinx.coroutines.flow.flowOf(emptyList())
+        else repository.observeMessages(bid)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     LaunchedEffect(selectedKey) {
@@ -399,6 +413,15 @@ fun ConduitAppShell(
                                 onReconnectNow = {
                                     scope.launch { runCatching { repository.reconnectFromSaved() } }
                                 },
+                                onSwitchHost = { host ->
+                                    scope.launch { runCatching { repository.switchToSavedHost(host) } }
+                                },
+                                onAddHost = { cfg, label, headers ->
+                                    scope.launch { runCatching { repository.connectAndSave(cfg, label = label, customHeaders = headers) } }
+                                },
+                                onRemoveHost = { hostId ->
+                                    scope.launch { runCatching { repository.removeSavedHost(hostId) } }
+                                },
                                 onRefreshPluginCapabilities = {
                                     scope.launch { runCatching { repository.workspace.refreshPluginCapabilities() } }
                                 },
@@ -458,6 +481,10 @@ fun ConduitAppShell(
                         } else {
                             val resolvedSessionId = selectedSessionId.takeUnless { it == NEW_CHAT_KEY }
                             val draftKey = resolvedSessionId ?: NEW_CHAT_KEY
+                            val isTabletExpanded = defaultLayoutType != NavigationSuiteType.NavigationBar
+                            val showBesidePane = isTabletExpanded && !besideSessionId.isNullOrBlank() && besideSessionId != resolvedSessionId
+
+                            Row(modifier = Modifier.fillMaxSize()) {
                             ChatDetailPane(
                                 sessionKey = draftKey,
                                 initialDraft = repository.getDraft(draftKey),
@@ -615,7 +642,76 @@ fun ConduitAppShell(
                                 },
                                 onProbeGeminiLive = { repository.probeGeminiLiveModel() },
                                 onMintGeminiLive = { repository.mintGeminiLiveSession() },
+                                vaultPrompts = preferences.promptVault,
+                                onSaveVaultPrompt = { t, b ->
+                                    scope.launch { runCatching { repository.saveVaultPrompt(t, b) } }
+                                },
+                                onDeleteVaultPrompt = { id ->
+                                    scope.launch { runCatching { repository.deleteVaultPrompt(id) } }
+                                },
+                                onOpenBeside = if (isTabletExpanded && resolvedSessionId != null) {
+                                    {
+                                        besideSessionId = resolvedSessionId
+                                        besideTitle = activeTitle
+                                        besideProfile = activeProfile
+                                    }
+                                } else null,
+                                modifier = Modifier.weight(1f),
                             )
+
+                            if (showBesidePane) {
+                                val bid = besideSessionId!!
+                                VerticalDivider(color = palette.line, modifier = Modifier.fillMaxHeight().width(1.dp))
+                                ChatDetailPane(
+                                    sessionKey = bid,
+                                    initialDraft = repository.getDraft(bid),
+                                    title = besideTitle,
+                                    profileName = besideProfile,
+                                    bots = bots,
+                                    botHandles = bots.map { if (it.isDefault || it.name == "default") "hermes" else it.name },
+                                    messages = besideMessages,
+                                    streamingTurn = streamingTurn?.takeIf { it.sessionId == bid },
+                                    chatMeta = activeChatMeta,
+                                    modelProviders = modelProviders,
+                                    chatTextScale = preferences.chatTextScale,
+                                    autoExpandThinking = preferences.autoExpandThinking,
+                                    autoExpandTools = preferences.autoExpandTools,
+                                    errorBanner = null,
+                                    showBackButton = true,
+                                    hasBottomNavBar = false,
+                                    loadAvatarBytes = { profile -> repository.loadBotAvatarBytes(profile) },
+                                    loadImageBytes = { path -> repository.loadHostImageBytes(path, profile = besideProfile) },
+                                    onDraftChanged = { text -> repository.saveDraft(bid, text) },
+                                    onNewChatRequested = { besideSessionId = null },
+                                    onBack = { besideSessionId = null },
+                                    onDismissError = {},
+                                    onRefreshModels = {},
+                                    onSelectModel = { _, _, _ -> null },
+                                    onSelectReasoning = {},
+                                    onToggleYolo = {},
+                                    onCompressNow = {},
+                                    onSteerMessage = { steerText ->
+                                        scope.launch { runCatching { repository.steerActiveTurn(bid, steerText, besideProfile) } }
+                                    },
+                                    onSendMessage = { text, attachments ->
+                                        scope.launch {
+                                            runCatching { repository.sendMessage(bid, text, besideProfile, attachments) }
+                                        }
+                                    },
+                                    onStopStreaming = {
+                                        scope.launch { runCatching { repository.stopStreaming(bid, besideProfile) } }
+                                    },
+                                    vaultPrompts = preferences.promptVault,
+                                    onSaveVaultPrompt = { t, b ->
+                                        scope.launch { runCatching { repository.saveVaultPrompt(t, b) } }
+                                    },
+                                    onDeleteVaultPrompt = { id ->
+                                        scope.launch { runCatching { repository.deleteVaultPrompt(id) } }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            }
                         }
                     }
                 },

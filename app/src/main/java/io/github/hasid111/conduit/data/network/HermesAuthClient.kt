@@ -56,12 +56,23 @@ class HermesAuthClient {
     @Volatile
     private var activeSessionToken: String? = null
 
+    @Volatile
+    private var customHeaders: Map<String, String> = emptyMap()
+
     fun setSessionToken(token: String?) {
         activeSessionToken = token?.takeIf { it.isNotBlank() }
     }
 
+    fun setCustomHeaders(headers: Map<String, String>) {
+        customHeaders = headers
+            .mapKeys { it.key.trim() }
+            .mapValues { it.value.trim() }
+            .filter { it.key.isNotEmpty() && it.value.isNotEmpty() }
+    }
+
     fun clearAuthState() {
         activeSessionToken = null
+        customHeaders = emptyMap()
         cookieStore.clear()
     }
 
@@ -218,6 +229,7 @@ class HermesAuthClient {
             .url(wsUrl)
             .header("X-Conduit-Client", "conduit")
             .header("X-Conduit-Platform", "android")
+        customHeaders.forEach { (k, v) -> builder.header(k, v) }
         activeSessionToken?.let { token ->
             builder.header("X-Hermes-Session-Token", token)
         }
@@ -230,6 +242,7 @@ class HermesAuthClient {
             .header("Accept", "application/json")
             .header("X-Conduit-Client", "conduit")
             .header("X-Conduit-Platform", "android")
+        customHeaders.forEach { (k, v) -> builder.header(k, v) }
         activeSessionToken?.let { token ->
             builder.header("X-Hermes-Session-Token", token)
         }

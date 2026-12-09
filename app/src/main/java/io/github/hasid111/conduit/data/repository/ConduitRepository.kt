@@ -5,6 +5,7 @@ import io.github.hasid111.conduit.data.local.ChatMessageEntity
 import io.github.hasid111.conduit.data.local.ChatSessionEntity
 import io.github.hasid111.conduit.data.local.ConduitDao
 import io.github.hasid111.conduit.data.local.ConduitPreferences
+import io.github.hasid111.conduit.data.local.SavedHostProfile
 import io.github.hasid111.conduit.data.local.SecureCredentialStore
 import io.github.hasid111.conduit.data.network.ActiveChatMeta
 import io.github.hasid111.conduit.data.network.ClassicServerRequest
@@ -209,15 +210,43 @@ class ConduitRepository(
 
     suspend fun probeHost(rawAddress: String): HermesProbeResult = authClient.probe(rawAddress)
 
-    suspend fun connectAndSave(config: HermesConnectionConfig) {
+    suspend fun connectAndSave(
+        config: HermesConnectionConfig,
+        label: String? = null,
+        customHeaders: Map<String, String> = emptyMap(),
+    ) {
+        val switchingHosts = activeBaseUrl != null && !activeBaseUrl.equals(config.baseUrl, ignoreCase = true)
+        if (switchingHosts) {
+            gatewayClient.disconnect()
+            authClient.clearAuthState()
+            clearLocalCache()
+            storedToLiveId.clear()
+            liveToStoredId.clear()
+            _pendingNeedsYou.value = emptyList()
+            _streamingTurn.value = null
+        }
         activeBaseUrl = config.baseUrl
-        credentialStore.saveConnection(config)
+        authClient.setCustomHeaders(customHeaders)
+        credentialStore.saveConnection(config, label = label, customHeaders = customHeaders)
         gatewayClient.connect(config)
     }
 
+    suspend fun switchToSavedHost(host: SavedHostProfile) {
+        val (config, headers) = credentialStore.loadSavedHostConfig(host)
+        connectAndSave(config, label = host.label, customHeaders = headers)
+    }
+
+    suspend fun removeSavedHost(hostId: String) = credentialStore.removeSavedHost(hostId)
+
+    suspend fun saveVaultPrompt(title: String, body: String) = credentialStore.saveVaultPrompt(title, body)
+
+    suspend fun deleteVaultPrompt(promptId: String) = credentialStore.deleteVaultPrompt(promptId)
+
     suspend fun reconnectFromSaved(): Boolean {
         val saved = credentialStore.loadSavedConnection() ?: return false
+        val headers = credentialStore.loadActiveCustomHeaders()
         activeBaseUrl = saved.baseUrl
+        authClient.setCustomHeaders(headers)
         gatewayClient.connect(saved)
         return true
     }

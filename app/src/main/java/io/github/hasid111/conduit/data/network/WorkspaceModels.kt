@@ -201,3 +201,25 @@ sealed interface PluginUpdateUiState {
     data class ScanHeld(val findings: List<String>) : PluginUpdateUiState
     data class Failed(val detail: String) : PluginUpdateUiState
 }
+
+// --- MCP Servers Command Center (Hermes v1.0 /api/mcp/servers) ---
+
+data class McpServerItem(
+    val name: String,
+    val transport: String = "",
+    val runs: String = "",
+    val auth: String = "",
+    val enabled: Boolean = true,
+    val plugin: String = "",
+)
+
+data class McpToolInfo(
+    val name: String,
+    val description: String = "",
+)
+
+sealed interface McpTestResult {
+    data object Testing : McpTestResult
+    data class Success(val tools: List<McpToolInfo>) : McpTestResult
+    data class Failed(val error: String) : McpTestResult
+}
