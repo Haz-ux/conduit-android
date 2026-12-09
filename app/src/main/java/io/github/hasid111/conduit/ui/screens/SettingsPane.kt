@@ -233,7 +233,7 @@ fun SettingsPane(
                         context,
                         io.github.hasid111.conduit.ConduitApplication.CHANNEL_REPLIES,
                     )
-                        .setSmallIcon(io.github.hasid111.conduit.R.drawable.ic_stat_conduit)
+                        .setSmallIcon(io.github.hasid111.conduit.R.drawable.ic_launcher_monochrome)
                         .setContentTitle("Conduit Test Alert")
                         .setContentText("Chat & Inbox notifications are working!")
                         .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
