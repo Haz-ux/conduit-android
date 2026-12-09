@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Opt-in Foreground Service that maintains a direct WebSocket listener to the user's
@@ -36,8 +37,14 @@ class ConduitListenerService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val seenInboxIds = Collections.synchronizedSet(mutableSetOf<String>())
+    private val streamedBuffers = ConcurrentHashMap<String, StringBuilder>()
+    private val seenSessionTimestamps = ConcurrentHashMap<String, Long>()
+    private val seenSessionPreviews = ConcurrentHashMap<String, String>()
+    private val recentDirectNotifyAt = ConcurrentHashMap<String, Long>()
     @Volatile
     private var inboxSeeded = false
+    @Volatile
+    private var sessionsSeeded = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,17 +61,19 @@ class ConduitListenerService : Service() {
             repo.gatewayClient.events.collect { event ->
                 handleNotificationEvent(event)
                 if (event.type == "sessions.changed") {
+                    checkSessionsForNewMessages(repo)
                     checkInboxForNewDeliveries(repo)
                 }
             }
         }
 
-        // Backstop poll every 60s for Inbox deliveries across all profiles
+        // Backstop poll every 30s for new chat messages & Inbox deliveries across all agents
         serviceScope.launch {
-            delay(5_000L)
+            delay(4_000L)
             while (isActive) {
+                checkSessionsForNewMessages(repo)
                 checkInboxForNewDeliveries(repo)
-                delay(60_000L)
+                delay(30_000L)
             }
         }
 
@@ -115,6 +124,42 @@ class ConduitListenerService : Service() {
     override fun onDestroy() {
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private suspend fun checkSessionsForNewMessages(repo: io.github.hasid111.conduit.data.repository.ConduitRepository) {
+        runCatching { repo.refreshSessions(archived = false) }
+        val sessions = runCatching { repo.activeSessions.first() }.getOrDefault(emptyList())
+        if (!sessionsSeeded) {
+            sessions.forEach { s ->
+                seenSessionTimestamps[s.id] = s.lastActiveMillis
+                seenSessionPreviews[s.id] = s.preview
+            }
+            if (sessions.isNotEmpty()) sessionsSeeded = true
+            return
+        }
+        val now = System.currentTimeMillis()
+        for (s in sessions) {
+            val prevTs = seenSessionTimestamps[s.id]
+            val prevPreview = seenSessionPreviews[s.id]
+            seenSessionTimestamps[s.id] = s.lastActiveMillis
+            seenSessionPreviews[s.id] = s.preview
+
+            val updated = (prevTs == null && s.unread) ||
+                (prevTs != null && s.lastActiveMillis > prevTs && s.preview.isNotBlank() && s.preview != prevPreview)
+            if (!updated) continue
+
+            val lastDirect = recentDirectNotifyAt[s.id] ?: 0L
+            if (now - lastDirect < 12_000L) continue
+
+            val agentTag = s.profile?.takeIf { it.isNotBlank() && it != "default" }?.let { " · @$it" }.orEmpty()
+            postAlertNotification(
+                channelId = ConduitApplication.CHANNEL_REPLIES,
+                tag = "turn-${s.id}",
+                notificationId = s.id.hashCode(),
+                title = "${s.title}$agentTag",
+                body = s.preview.ifBlank { "New message from Hermes" }.take(240),
+            )
+        }
     }
 
     private suspend fun checkInboxForNewDeliveries(repo: io.github.hasid111.conduit.data.repository.ConduitRepository) {
@@ -182,18 +227,33 @@ class ConduitListenerService : Service() {
                 manager.cancel("ask-$id", id.hashCode())
             }
 
+            "message.delta" -> {
+                val sid = event.sessionId ?: return
+                val chunk = event.payload["text"]?.jsonPrimitive?.contentOrNull
+                    ?: event.payload["delta"]?.jsonPrimitive?.contentOrNull
+                    ?: return
+                val sb = streamedBuffers.getOrPut(sid) { StringBuilder() }
+                if (sb.length < 1000) sb.append(chunk)
+            }
+
             "message.complete" -> {
                 val status = event.payload["status"]?.jsonPrimitive?.contentOrNull
-                if (status == "interrupted") return
-                val text = event.payload["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (text.isEmpty() || text == "[SILENT]" || text == "NO_REPLY") return
                 val sid = event.sessionId ?: "hermes"
+                val buffered = streamedBuffers.remove(sid)?.toString()?.trim().orEmpty()
+                if (status == "interrupted") return
+                val text = event.payload["text"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: event.payload["content"]?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    ?: buffered
+                if (text == "[SILENT]" || text == "NO_REPLY") return
+                recentDirectNotifyAt[sid] = System.currentTimeMillis()
                 postAlertNotification(
                     channelId = ConduitApplication.CHANNEL_REPLIES,
                     tag = "turn-$sid",
                     notificationId = sid.hashCode(),
                     title = "Hermes replied",
-                    body = text.take(240),
+                    body = text.ifBlank { "New reply ready in Conduit." }.take(240),
                 )
             }
         }

@@ -226,6 +226,26 @@ fun SettingsPane(
                 checked = preferences.appLockEnabled,
                 onCheckedChange = onToggleAppLock,
             )
+            OutlinedButton(
+                onClick = {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                    val notif = androidx.core.app.NotificationCompat.Builder(
+                        context,
+                        io.github.hasid111.conduit.ConduitApplication.CHANNEL_REPLIES,
+                    )
+                        .setSmallIcon(io.github.hasid111.conduit.R.drawable.ic_stat_conduit)
+                        .setContentTitle("Conduit Test Alert")
+                        .setContentText("Chat & Inbox notifications are working!")
+                        .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                        .setAutoCancel(true)
+                        .build()
+                    runCatching { nm.notify("test-alert", 9999, notif) }
+                    statusNotice = "Test notification sent."
+                },
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text("Send Test Notification")
+            }
         }
 
         // 3. Appearance & Typography

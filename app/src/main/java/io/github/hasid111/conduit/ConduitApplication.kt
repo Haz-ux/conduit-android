@@ -56,9 +56,9 @@ class ConduitApplication : Application() {
         val repliesChannel = NotificationChannel(
             CHANNEL_REPLIES,
             getString(R.string.notif_channel_replies),
-            NotificationManager.IMPORTANCE_DEFAULT,
+            NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Notifications when Hermes finishes a reply."
+            description = "Heads-up alerts when Hermes sends a chat message or Inbox delivery."
         }
 
         manager.createNotificationChannels(listOf(statusChannel, approvalsChannel, repliesChannel))
@@ -67,6 +67,6 @@ class ConduitApplication : Application() {
     companion object {
         const val CHANNEL_STATUS = "conduit_listener_status"
         const val CHANNEL_APPROVALS = "conduit_needs_you"
-        const val CHANNEL_REPLIES = "conduit_replies"
+        const val CHANNEL_REPLIES = "conduit_replies_v2"
     }
 }
