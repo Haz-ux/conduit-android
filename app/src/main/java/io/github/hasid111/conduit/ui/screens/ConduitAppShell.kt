@@ -609,6 +609,12 @@ fun ConduitAppShell(
                                         }
                                     }
                                 },
+                                authClient = repository.authClient,
+                                onTranscribeAudio = { b64, mime ->
+                                    repository.transcribeVoiceAudio(b64, mime, profile = activeProfile)
+                                },
+                                onProbeGeminiLive = { repository.probeGeminiLiveModel() },
+                                onMintGeminiLive = { repository.mintGeminiLiveSession() },
                             )
                         }
                     }

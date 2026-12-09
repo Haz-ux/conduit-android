@@ -1,11 +1,18 @@
 package io.github.hasid111.conduit.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +55,7 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -55,7 +63,9 @@ import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
@@ -107,14 +117,19 @@ import io.github.hasid111.conduit.data.local.BotProfileEntity
 import io.github.hasid111.conduit.data.local.ChatMessageEntity
 import io.github.hasid111.conduit.data.network.ActiveChatMeta
 import io.github.hasid111.conduit.data.network.AttachmentHelper
+import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.MediaExtractor
 import io.github.hasid111.conduit.data.network.ModelProviderDto
 import io.github.hasid111.conduit.data.network.PendingAttachment
 import io.github.hasid111.conduit.data.network.PreparedAttachmentUpload
 import io.github.hasid111.conduit.data.repository.StreamingTurnState
+import io.github.hasid111.conduit.data.voice.MintedGeminiLiveSession
+import io.github.hasid111.conduit.data.voice.VoiceClipRecorder
+import io.github.hasid111.conduit.data.voice.VoiceMessageFormat
 import io.github.hasid111.conduit.ui.components.BotSquircleAvatar
 import io.github.hasid111.conduit.ui.components.ConduitPhotoMosaic
 import io.github.hasid111.conduit.ui.components.FileAttachmentChips
+import io.github.hasid111.conduit.ui.components.LiveCallOverlay
 import io.github.hasid111.conduit.ui.components.MarkdownText
 import io.github.hasid111.conduit.ui.components.ThinkingOrb
 import io.github.hasid111.conduit.ui.components.ThinkingOrbMode
@@ -175,6 +190,10 @@ fun ChatDetailPane(
     onSteerMessage: (String) -> Unit,
     onSendMessage: (String, List<PreparedAttachmentUpload>) -> Unit,
     onStopStreaming: () -> Unit,
+    authClient: HermesAuthClient? = null,
+    onTranscribeAudio: (suspend (base64: String, mimeType: String) -> String)? = null,
+    onProbeGeminiLive: (suspend () -> String?)? = null,
+    onMintGeminiLive: (suspend () -> MintedGeminiLiveSession)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
@@ -191,6 +210,98 @@ fun ChatDetailPane(
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
 
+    // Phase 7 Voice state: Dictation, Voice Message recording, and Live Call
+    var isDictating by remember { mutableStateOf(false) }
+    var isRecordingVoiceClip by remember { mutableStateOf(false) }
+    var recordingElapsedSec by remember { mutableStateOf(0) }
+    var showLiveCallOverlay by remember { mutableStateOf(false) }
+    var pendingMicAction by remember { mutableStateOf<String?>(null) } // "dictate" | "clip" | "call"
+
+    val voiceRecorder = remember { VoiceClipRecorder(context) }
+    var dictationRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    fun startDictationNow() {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) return
+        runCatching { dictationRecognizer?.destroy() }
+        val baseDraft = draft.trimEnd()
+        val sr = SpeechRecognizer.createSpeechRecognizer(context)
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) { isDictating = true }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { isDictating = false }
+            override fun onError(error: Int) { isDictating = false }
+            override fun onPartialResults(partialResults: Bundle?) {
+                val spoken = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                if (!spoken.isNullOrBlank()) {
+                    val merged = if (baseDraft.isBlank()) spoken else "$baseDraft $spoken"
+                    draft = merged
+                    onDraftChanged(merged)
+                }
+            }
+            override fun onResults(results: Bundle?) {
+                isDictating = false
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                if (!spoken.isNullOrBlank()) {
+                    val merged = if (baseDraft.isBlank()) spoken else "$baseDraft $spoken"
+                    draft = merged
+                    onDraftChanged(merged)
+                }
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        dictationRecognizer = sr
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        }
+        runCatching { sr.startListening(intent) }
+    }
+
+    fun startVoiceClipNow() {
+        runCatching {
+            voiceRecorder.start()
+            recordingElapsedSec = 0
+            isRecordingVoiceClip = true
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val action = pendingMicAction
+        pendingMicAction = null
+        if (granted) {
+            when (action) {
+                "dictate" -> startDictationNow()
+                "clip" -> startVoiceClipNow()
+                "call" -> showLiveCallOverlay = true
+            }
+        }
+    }
+
+    fun requestMicThen(action: String) {
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            when (action) {
+                "dictate" -> startDictationNow()
+                "clip" -> startVoiceClipNow()
+                "call" -> showLiveCallOverlay = true
+            }
+        } else {
+            pendingMicAction = action
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    LaunchedEffect(isRecordingVoiceClip) {
+        while (isRecordingVoiceClip) {
+            kotlinx.coroutines.delay(1000L)
+            recordingElapsedSec++
+        }
+    }
+
     val tts = remember {
         var engine: TextToSpeech? = null
         engine = TextToSpeech(context.applicationContext) { /* ready */ }
@@ -198,6 +309,8 @@ fun ChatDetailPane(
     }
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { dictationRecognizer?.destroy() }
+            voiceRecorder.stopAndDiscard()
             runCatching {
                 tts.stop()
                 tts.shutdown()
@@ -383,6 +496,24 @@ fun ChatDetailPane(
             }
 
             Spacer(Modifier.weight(1f))
+
+            if (authClient != null) {
+                IconButton(
+                    onClick = { requestMicThen("call") },
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(palette.glassSurface)
+                        .border(1.dp, palette.line, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Call,
+                        contentDescription = "Start Live Voice Call",
+                        tint = palette.accent,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
 
             if (chatMeta.yolo) {
                 Row(
@@ -773,6 +904,62 @@ fun ChatDetailPane(
             }
         }
 
+        // Active voice clip recorder bar
+        if (isRecordingVoiceClip) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.danger.copy(alpha = 0.14f))
+                    .border(1.dp, palette.danger.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = palette.danger,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "Recording voice message · ${VoiceMessageFormat.durationLabel(recordingElapsedSec)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = {
+                        isRecordingVoiceClip = false
+                        voiceRecorder.stopAndDiscard()
+                    },
+                ) { Text("Cancel", color = palette.textSecondary) }
+                TextButton(
+                    onClick = {
+                        isRecordingVoiceClip = false
+                        val clip = voiceRecorder.stopAndFinish()
+                        if (clip != null) {
+                            scope.launch {
+                                isPreparingSend = true
+                                try {
+                                    val transcript = if (onTranscribeAudio != null) {
+                                        runCatching { onTranscribeAudio(clip.toBase64(), clip.mimeType) }.getOrDefault("")
+                                    } else ""
+                                    val promptText = VoiceMessageFormat.buildPromptText(clip.durationSeconds, transcript)
+                                    val prepared = clip.toPreparedAttachment()
+                                    onSendMessage(promptText, listOf(prepared))
+                                } finally {
+                                    isPreparingSend = false
+                                    runCatching { clip.file.delete() }
+                                }
+                            }
+                        }
+                    },
+                ) { Text("Send", color = palette.accent) }
+            }
+        }
+
         // Floating capsule composer bar (26.dp continuous radius)
         Box(
             modifier = Modifier
@@ -798,6 +985,25 @@ fun ChatDetailPane(
                         imageVector = Icons.Rounded.AttachFile,
                         contentDescription = "Attach file or photo",
                         tint = if (pendingAttachments.isNotEmpty()) palette.accent else palette.textTertiary,
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        if (isDictating) {
+                            isDictating = false
+                            runCatching { dictationRecognizer?.stopListening() }
+                        } else {
+                            requestMicThen("dictate")
+                        }
+                    },
+                    enabled = !isPreparingSend && !isRecordingVoiceClip,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = if (isDictating) "Stop dictation" else "Dictate message",
+                        tint = if (isDictating) palette.danger else palette.textTertiary,
                     )
                 }
 
@@ -1200,6 +1406,17 @@ fun ChatDetailPane(
                     },
                 )
                 ListItem(
+                    headlineContent = { Text("Voice message", color = palette.textPrimary) },
+                    supportingContent = { Text("Record and send an audio clip with transcription", color = palette.textTertiary) },
+                    leadingContent = {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = palette.accent)
+                    },
+                    modifier = Modifier.clickable {
+                        showAttachSheet = false
+                        requestMicThen("clip")
+                    },
+                )
+                ListItem(
                     headlineContent = { Text("Files", color = palette.textPrimary) },
                     supportingContent = { Text("Attach PDFs, code, or documents (up to 16 MB)", color = palette.textTertiary) },
                     leadingContent = {
@@ -1212,6 +1429,29 @@ fun ChatDetailPane(
                 )
             }
         }
+    }
+
+    if (showLiveCallOverlay && authClient != null && onProbeGeminiLive != null && onMintGeminiLive != null) {
+        val latestAssistant = remember(messages) {
+            messages.lastOrNull { it.role.equals("assistant", ignoreCase = true) }?.content
+        }
+        val liveBotName = remember(bots, profileName) {
+            val slug = profileName?.trim()?.takeIf { it.isNotEmpty() } ?: "default"
+            bots.firstOrNull { (if (it.isDefault) "default" else it.name) == slug }?.displayName
+                ?.takeIf { it.isNotBlank() }
+                ?: profileName
+                ?: "Hermes"
+        }
+        LiveCallOverlay(
+            botName = liveBotName,
+            authClient = authClient,
+            latestAssistantMessage = latestAssistant,
+            isChatStreaming = isRunning,
+            onProbeGeminiLive = onProbeGeminiLive,
+            onMintGeminiLive = onMintGeminiLive,
+            onSendChatTurn = { text, atts -> onSendMessage(text, atts) },
+            onDismiss = { showLiveCallOverlay = false },
+        )
     }
 }
 
@@ -1239,6 +1479,7 @@ private fun UserMessageBubble(
             FileAttachmentChips(filePaths = extracted.filePaths)
         }
         if (extracted.cleanedText.isNotBlank()) {
+            val parsedVoice = remember(extracted.cleanedText) { VoiceMessageFormat.parse(extracted.cleanedText) }
             Box(
                 modifier = Modifier
                     .widthIn(max = 460.dp)
@@ -1250,11 +1491,39 @@ private fun UserMessageBubble(
                     )
                     .padding(horizontal = 16.dp, vertical = 11.dp),
             ) {
-                Text(
-                    text = extracted.cleanedText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = palette.bubbleInk,
-                )
+                if (parsedVoice != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = palette.bubbleInk,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Voice message · ${parsedVoice.duration}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = palette.bubbleInk,
+                            )
+                        }
+                        if (parsedVoice.transcript.isNotBlank()) {
+                            Text(
+                                text = parsedVoice.transcript,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.bubbleInk,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = extracted.cleanedText,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.bubbleInk,
+                    )
+                }
             }
         }
     }

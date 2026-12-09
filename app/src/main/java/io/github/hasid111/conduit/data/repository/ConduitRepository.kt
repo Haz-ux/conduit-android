@@ -160,6 +160,31 @@ class ConduitRepository(
         baseUrlProvider = { activeBaseUrl },
     )
 
+    suspend fun transcribeVoiceAudio(
+        base64Audio: String,
+        mimeType: String,
+        profile: String?,
+    ): String {
+        val baseUrl = activeBaseUrl ?: return ""
+        return io.github.hasid111.conduit.data.voice.HermesVoiceApi.transcribeAudio(
+            authClient = authClient,
+            baseUrl = baseUrl,
+            base64Audio = base64Audio,
+            mimeType = mimeType,
+            profile = profile,
+        )
+    }
+
+    suspend fun probeGeminiLiveModel(): String? {
+        val baseUrl = activeBaseUrl ?: return null
+        return io.github.hasid111.conduit.data.voice.HermesVoiceApi.probeGeminiLive(authClient, baseUrl)
+    }
+
+    suspend fun mintGeminiLiveSession(): io.github.hasid111.conduit.data.voice.MintedGeminiLiveSession {
+        val baseUrl = activeBaseUrl ?: throw IOException("Not connected to Hermes")
+        return io.github.hasid111.conduit.data.voice.HermesVoiceApi.mintGeminiLive(authClient, baseUrl)
+    }
+
     init {
         scope.launch {
             gatewayClient.events.collect { event ->
