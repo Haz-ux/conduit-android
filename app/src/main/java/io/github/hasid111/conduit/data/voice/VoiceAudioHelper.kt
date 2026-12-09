@@ -25,7 +25,7 @@ data class RecordedVoiceClip(
             mimeType = mimeType,
             base64Content = Base64.encodeToString(bytes, Base64.NO_WRAP),
             isImage = false,
-            sizeBytes = bytes.size.toLong(),
+            rawSizeBytes = bytes.size.toLong(),
         )
     }
 }

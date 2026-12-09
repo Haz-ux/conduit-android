@@ -313,7 +313,7 @@ fun LiveCallOverlay(
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = palette.canvasBase,
+            color = palette.listSurface,
         ) {
             Column(
                 modifier = Modifier
@@ -343,9 +343,9 @@ fun LiveCallOverlay(
                 Spacer(Modifier.height(20.dp))
 
                 val orbMode = when (activePhase) {
-                    LiveCallPhase.Thinking, LiveCallPhase.Connecting -> ThinkingOrbMode.Thinking
-                    LiveCallPhase.Speaking -> ThinkingOrbMode.Tool
-                    else -> ThinkingOrbMode.Streaming
+                    LiveCallPhase.Thinking, LiveCallPhase.Connecting -> ThinkingOrbMode.Reasoning
+                    LiveCallPhase.Speaking -> ThinkingOrbMode.Braid
+                    else -> ThinkingOrbMode.Working
                 }
                 ThinkingOrb(mode = orbMode, size = 76.dp)
 
