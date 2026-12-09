@@ -202,9 +202,13 @@ fun ChatDetailPane(
     onSendMessage: (String, List<PreparedAttachmentUpload>) -> Unit,
     onStopStreaming: () -> Unit,
     authClient: HermesAuthClient? = null,
+    readAloudSpeed: Float = 1.0f,
+    liveVoiceBackendPref: String = "auto",
     onTranscribeAudio: (suspend (base64: String, mimeType: String) -> String)? = null,
     onProbeGeminiLive: (suspend () -> String?)? = null,
     onMintGeminiLive: (suspend () -> MintedGeminiLiveSession)? = null,
+    onProbeLocalLive: (suspend () -> Boolean)? = null,
+    localLiveWsUrl: String? = null,
     vaultPrompts: List<SavedPromptItem> = emptyList(),
     onSaveVaultPrompt: (title: String, body: String) -> Unit = { _, _ -> },
     onDeleteVaultPrompt: (String) -> Unit = {},
@@ -338,6 +342,9 @@ fun ChatDetailPane(
         var engine: TextToSpeech? = null
         engine = TextToSpeech(context.applicationContext) { /* ready */ }
         engine
+    }
+    LaunchedEffect(readAloudSpeed) {
+        runCatching { tts.setSpeechRate(readAloudSpeed) }
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -1795,8 +1802,11 @@ fun ChatDetailPane(
             authClient = authClient,
             latestAssistantMessage = latestAssistant,
             isChatStreaming = isRunning,
+            backendPref = liveVoiceBackendPref,
             onProbeGeminiLive = onProbeGeminiLive,
             onMintGeminiLive = onMintGeminiLive,
+            onProbeLocalLive = onProbeLocalLive ?: { false },
+            localLiveWsUrl = localLiveWsUrl,
             onSendChatTurn = { text, atts -> onSendMessage(text, atts) },
             onDismiss = { showLiveCallOverlay = false },
         )

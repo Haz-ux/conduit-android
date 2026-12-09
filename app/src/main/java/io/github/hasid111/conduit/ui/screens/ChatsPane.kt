@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PushPin
@@ -41,6 +42,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +69,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import io.github.hasid111.conduit.data.local.BotProfileEntity
 import io.github.hasid111.conduit.data.local.ChatSessionEntity
+import io.github.hasid111.conduit.data.local.ProjectFolder
 import io.github.hasid111.conduit.data.network.GatewayConnectionState
 import io.github.hasid111.conduit.data.network.MediaExtractor
 import io.github.hasid111.conduit.data.network.SearchResultDto
@@ -104,6 +107,11 @@ fun ChatsPane(
     onRenameSession: (ChatSessionEntity, String) -> Unit,
     onToggleArchive: (ChatSessionEntity) -> Unit,
     onDeleteSession: (ChatSessionEntity) -> Unit,
+    projectFolders: List<ProjectFolder> = emptyList(),
+    sessionProjects: Map<String, String> = emptyMap(),
+    onCreateProjectFolder: (name: String, icon: String) -> Unit = { _, _ -> },
+    onDeleteProjectFolder: (projectId: String) -> Unit = {},
+    onAssignSessionProject: (sessionId: String, projectId: String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
@@ -113,13 +121,25 @@ fun ChatsPane(
     LaunchedEffect(Unit) {
         focusManager.clearFocus(force = true)
     }
-    var selectedProfileFilter by rememberSaveable { mutableStateOf<String?>(null) } // null = All Profiles
+    var selectedProfileFilter by rememberSaveable { mutableStateOf<String?>(null) } // null = All Agents
     var profileMenuExpanded by remember { mutableStateOf(false) }
+    var selectedProjectFilter by rememberSaveable { mutableStateOf<String?>(null) } // null = All Projects
+    var projectMenuExpanded by remember { mutableStateOf(false) }
+    var showNewProjectDialog by remember { mutableStateOf(false) }
+    var movingSession by remember { mutableStateOf<ChatSessionEntity?>(null) }
     var showNewChatProfilePicker by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var serverResults by remember { mutableStateOf<List<SearchResultDto>>(emptyList()) }
     var renamingSession by remember { mutableStateOf<ChatSessionEntity?>(null) }
     var deletingSession by remember { mutableStateOf<ChatSessionEntity?>(null) }
+
+    val projectById = remember(projectFolders) { projectFolders.associateBy { it.id } }
+    val selectedProject = selectedProjectFilter?.let { projectById[it] }
+    LaunchedEffect(projectFolders, selectedProjectFilter) {
+        if (selectedProjectFilter != null && projectById[selectedProjectFilter] == null) {
+            selectedProjectFilter = null
+        }
+    }
 
     val botBySlug = remember(bots) {
         bots.associateBy { if (it.isDefault) "default" else it.name }
@@ -184,13 +204,19 @@ fun ChatsPane(
         serverResults = runCatching { onSearchServer(trimmed) }.getOrDefault(emptyList())
     }
 
-    val profileScopedActive = remember(activeSessions, selectedProfileFilter) {
-        val filter = selectedProfileFilter ?: return@remember activeSessions
-        activeSessions.filter { normalizedProfileSlug(it.profile) == filter }
+    val profileScopedActive = remember(activeSessions, selectedProfileFilter, selectedProjectFilter, sessionProjects) {
+        activeSessions.filter { s ->
+            val matchesAgent = selectedProfileFilter == null || normalizedProfileSlug(s.profile) == selectedProfileFilter
+            val matchesProject = selectedProjectFilter == null || sessionProjects[s.id] == selectedProjectFilter
+            matchesAgent && matchesProject
+        }
     }
-    val profileScopedArchived = remember(archivedSessions, selectedProfileFilter) {
-        val filter = selectedProfileFilter ?: return@remember archivedSessions
-        archivedSessions.filter { normalizedProfileSlug(it.profile) == filter }
+    val profileScopedArchived = remember(archivedSessions, selectedProfileFilter, selectedProjectFilter, sessionProjects) {
+        archivedSessions.filter { s ->
+            val matchesAgent = selectedProfileFilter == null || normalizedProfileSlug(s.profile) == selectedProfileFilter
+            val matchesProject = selectedProjectFilter == null || sessionProjects[s.id] == selectedProjectFilter
+            matchesAgent && matchesProject
+        }
     }
 
     val sourceList = if (showArchived) profileScopedArchived else profileScopedActive
@@ -371,6 +397,105 @@ fun ChatsPane(
                 }
             }
 
+            // Project folder selector dropdown menu
+            Box {
+                FilterChip(
+                    selected = selectedProject != null,
+                    onClick = { projectMenuExpanded = true },
+                    leadingIcon = {
+                        if (selectedProject != null) {
+                            Text(selectedProject.icon, style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Folder,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Choose project",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    label = {
+                        Text(selectedProject?.name ?: "All Projects")
+                    },
+                )
+
+                DropdownMenu(
+                    expanded = projectMenuExpanded,
+                    onDismissRequest = { projectMenuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("All Projects") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (selectedProjectFilter == null) Icons.Rounded.Check else Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = if (selectedProjectFilter == null) palette.accent else palette.textSecondary,
+                            )
+                        },
+                        onClick = {
+                            selectedProjectFilter = null
+                            projectMenuExpanded = false
+                        },
+                    )
+                    projectFolders.forEach { folder ->
+                        val count = activeSessions.count { sessionProjects[it.id] == folder.id }
+                        val isCurrent = selectedProjectFilter == folder.id
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "${folder.name} ($count)",
+                                    color = if (isCurrent) palette.accent else palette.textPrimary,
+                                )
+                            },
+                            leadingIcon = { Text(folder.icon) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        if (selectedProjectFilter == folder.id) {
+                                            selectedProjectFilter = null
+                                        }
+                                        onDeleteProjectFolder(folder.id)
+                                    },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete project",
+                                        tint = palette.textTertiary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            },
+                            onClick = {
+                                selectedProjectFilter = folder.id
+                                projectMenuExpanded = false
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = palette.line)
+                    DropdownMenuItem(
+                        text = { Text("New Project…", color = palette.accent) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = palette.accent,
+                            )
+                        },
+                        onClick = {
+                            projectMenuExpanded = false
+                            showNewProjectDialog = true
+                        },
+                    )
+                }
+            }
+
             FilterChip(
                 selected = !showArchived,
                 onClick = { showArchived = false },
@@ -418,16 +543,23 @@ fun ChatsPane(
                 items(filtered, key = { it.id }) { session ->
                     val slug = normalizedProfileSlug(session.profile)
                     val matchedBot = botBySlug[slug]
+                    val assignedProject = sessionProjects[session.id]?.let { projectById[it] }
                     ChatSessionRow(
                         session = session,
                         botDisplayName = matchedBot?.displayName ?: session.profile ?: "Hermes",
                         botFaceIndex = matchedBot?.faceIndex,
                         showProfileBadge = selectedProfileFilter == null && slug != "default",
+                        projectBadge = if (selectedProjectFilter == null && assignedProject != null) {
+                            "${assignedProject.icon} ${assignedProject.name}"
+                        } else {
+                            null
+                        },
                         loadAvatarBytes = loadAvatarBytes,
                         isSelected = session.id == selectedSessionId,
                         onClick = { onSelectSession(session) },
                         onTogglePin = { onTogglePin(session) },
                         onRequestRename = { renamingSession = session },
+                        onRequestMoveToProject = { movingSession = session },
                         onToggleArchive = { onToggleArchive(session) },
                         onRequestDelete = { deletingSession = session },
                     )
@@ -561,6 +693,139 @@ fun ChatsPane(
         )
     }
 
+    if (showNewProjectDialog) {
+        var name by remember { mutableStateOf("") }
+        var icon by remember { mutableStateOf("📁") }
+        val icons = listOf("📁", "🚀", "💻", "🧠", "📚", "🛠️", "🎨", "🔬")
+        AlertDialog(
+            onDismissRequest = { showNewProjectDialog = false },
+            title = { Text("New Project") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text("Project name") },
+                        placeholder = { Text("e.g., Work, Home Lab, Research") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        icons.forEach { emoji ->
+                            FilterChip(
+                                selected = icon == emoji,
+                                onClick = { icon = emoji },
+                                label = { Text(emoji) },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = name.isNotBlank(),
+                    onClick = {
+                        onCreateProjectFolder(name.trim(), icon)
+                        showNewProjectDialog = false
+                    },
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewProjectDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    movingSession?.let { target ->
+        val currentProjectId = sessionProjects[target.id]
+        AlertDialog(
+            onDismissRequest = { movingSession = null },
+            title = { Text("Move to Project") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val noneShape = RoundedCornerShape(10.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(noneShape)
+                            .background(if (currentProjectId == null) palette.accentContainer else palette.cardSurface)
+                            .border(
+                                1.dp,
+                                if (currentProjectId == null) palette.accentBorder else palette.line,
+                                noneShape,
+                            )
+                            .clickable {
+                                onAssignSessionProject(target.id, null)
+                                movingSession = null
+                            }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("No project", color = palette.textPrimary)
+                        if (currentProjectId == null) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    projectFolders.forEach { folder ->
+                        val isAssigned = currentProjectId == folder.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(noneShape)
+                                .background(if (isAssigned) palette.accentContainer else palette.cardSurface)
+                                .border(
+                                    1.dp,
+                                    if (isAssigned) palette.accentBorder else palette.line,
+                                    noneShape,
+                                )
+                                .clickable {
+                                    onAssignSessionProject(target.id, folder.id)
+                                    movingSession = null
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("${folder.icon} ${folder.name}", color = palette.textPrimary)
+                            if (isAssigned) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    if (projectFolders.isEmpty()) {
+                        Text(
+                            text = "No projects yet. Create one below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textTertiary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        movingSession = null
+                        showNewProjectDialog = true
+                    },
+                ) { Text("New Project") }
+            },
+            dismissButton = {
+                TextButton(onClick = { movingSession = null }) { Text("Close") }
+            },
+        )
+    }
+
     deletingSession?.let { target ->
         AlertDialog(
             onDismissRequest = { deletingSession = null },
@@ -590,11 +855,13 @@ private fun ChatSessionRow(
     botDisplayName: String,
     botFaceIndex: Int?,
     showProfileBadge: Boolean,
+    projectBadge: String?,
     loadAvatarBytes: suspend (String) -> ByteArray?,
     isSelected: Boolean,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onRequestRename: () -> Unit,
+    onRequestMoveToProject: () -> Unit,
     onToggleArchive: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
@@ -657,6 +924,15 @@ private fun ChatSessionRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (projectBadge != null) {
+                    Text(
+                        text = projectBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (showProfileBadge) {
                     Text(
                         text = "@${normalizedProfileSlug(session.profile)}",
@@ -716,6 +992,14 @@ private fun ChatSessionRow(
                     onClick = {
                         menuExpanded = false
                         onRequestRename()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("Move to Project…") },
+                    leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onRequestMoveToProject()
                     },
                 )
                 DropdownMenuItem(

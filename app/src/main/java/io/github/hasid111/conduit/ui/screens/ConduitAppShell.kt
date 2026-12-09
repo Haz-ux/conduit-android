@@ -287,6 +287,17 @@ fun ConduitAppShell(
                                         }
                                     }
                                 },
+                                projectFolders = preferences.projectFolders,
+                                sessionProjects = preferences.sessionProjects,
+                                onCreateProjectFolder = { name, icon ->
+                                    scope.launch { runCatching { repository.createProjectFolder(name, icon) } }
+                                },
+                                onDeleteProjectFolder = { projectId ->
+                                    scope.launch { runCatching { repository.deleteProjectFolder(projectId) } }
+                                },
+                                onAssignSessionProject = { sid, projectId ->
+                                    scope.launch { runCatching { repository.assignSessionProject(sid, projectId) } }
+                                },
                             )
 
                             ConduitDestination.Bots -> BotsPane(
@@ -386,6 +397,18 @@ fun ConduitAppShell(
                                         )
                                     }
                                 },
+                                onAskHermesFromBrowser = { prompt ->
+                                    repository.saveDraft(NEW_CHAT_KEY, prompt)
+                                    activeTitle = "New Chat"
+                                    activeProfile = null
+                                    currentDestination = ConduitDestination.Chats
+                                    scope.launch {
+                                        listDetailNavigator.navigateTo(
+                                            ListDetailPaneScaffoldRole.Detail,
+                                            NEW_CHAT_KEY,
+                                        )
+                                    }
+                                },
                             )
 
                             ConduitDestination.NeedsYou -> NeedsYouPane(
@@ -434,6 +457,12 @@ fun ConduitAppShell(
                                 },
                                 onToggleAutoExpandTools = { enabled ->
                                     scope.launch { runCatching { repository.setAutoExpandTools(enabled) } }
+                                },
+                                onSelectReadAloudSpeed = { speed ->
+                                    scope.launch { runCatching { repository.setReadAloudSpeed(speed) } }
+                                },
+                                onSelectLiveVoiceBackend = { backend ->
+                                    scope.launch { runCatching { repository.setLiveVoiceBackendPref(backend) } }
                                 },
                                 onReconnectNow = {
                                     scope.launch { runCatching { repository.reconnectFromSaved() } }
@@ -667,6 +696,10 @@ fun ConduitAppShell(
                                 },
                                 onProbeGeminiLive = { repository.probeGeminiLiveModel() },
                                 onMintGeminiLive = { repository.mintGeminiLiveSession() },
+                                onProbeLocalLive = { repository.probeLocalLiveAvailable() },
+                                localLiveWsUrl = repository.buildLocalLiveWsUrl(),
+                                readAloudSpeed = preferences.readAloudSpeed,
+                                liveVoiceBackendPref = preferences.liveVoiceBackendPref,
                                 vaultPrompts = preferences.promptVault,
                                 onSaveVaultPrompt = { t, b ->
                                     scope.launch { runCatching { repository.saveVaultPrompt(t, b) } }

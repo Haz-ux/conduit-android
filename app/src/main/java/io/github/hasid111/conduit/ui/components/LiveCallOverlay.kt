@@ -75,6 +75,7 @@ import io.github.hasid111.conduit.data.voice.GeminiLiveCallController
 import io.github.hasid111.conduit.data.voice.LiveCallBackend
 import io.github.hasid111.conduit.data.voice.LiveCallPhase
 import io.github.hasid111.conduit.data.voice.LiveTranscriptLine
+import io.github.hasid111.conduit.data.voice.LocalLiveCallController
 import io.github.hasid111.conduit.data.voice.MintedGeminiLiveSession
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
 import kotlinx.coroutines.delay
@@ -87,8 +88,11 @@ fun LiveCallOverlay(
     authClient: HermesAuthClient,
     latestAssistantMessage: String?,
     isChatStreaming: Boolean,
+    backendPref: String = "auto",
     onProbeGeminiLive: suspend () -> String?,
     onMintGeminiLive: suspend () -> MintedGeminiLiveSession,
+    onProbeLocalLive: suspend () -> Boolean = { false },
+    localLiveWsUrl: String? = null,
     onSendChatTurn: (text: String, attachments: List<PreparedAttachmentUpload>) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -120,6 +124,14 @@ fun LiveCallOverlay(
         )
     }
     val geminiState by geminiController.state.collectAsState()
+
+    val localController = remember {
+        LocalLiveCallController(
+            authClient = authClient,
+            onForwardTurn = { text -> onSendChatTurn(text, emptyList()) },
+        )
+    }
+    val localState by localController.state.collectAsState()
 
     val tts = remember {
         var engine: TextToSpeech? = null
@@ -154,21 +166,40 @@ fun LiveCallOverlay(
         }
     }
 
-    // Probe Gemini Live first; fall back to Classic Hermes voice call
+    // Probe preferred Live backend (Auto -> Gemini -> Local -> Classic)
     LaunchedEffect(Unit) {
-        val geminiModel = runCatching { onProbeGeminiLive() }.getOrNull()
-        if (geminiModel != null) {
-            runCatching { onMintGeminiLive() }
-                .onSuccess { minted ->
-                    backend = LiveCallBackend.GeminiLive
-                    geminiController.start(minted, botName)
-                }
-                .onFailure {
-                    backend = LiveCallBackend.ClassicHermes
-                }
-        } else {
+        if (backendPref == "classic") {
             backend = LiveCallBackend.ClassicHermes
+            return@LaunchedEffect
         }
+        if (backendPref == "local" && !localLiveWsUrl.isNullOrBlank()) {
+            val ok = runCatching { onProbeLocalLive() }.getOrDefault(false)
+            if (ok) {
+                backend = LiveCallBackend.LocalLive
+                localController.start(localLiveWsUrl)
+                return@LaunchedEffect
+            }
+        }
+        if (backendPref == "auto" || backendPref == "gemini") {
+            val geminiModel = runCatching { onProbeGeminiLive() }.getOrNull()
+            if (geminiModel != null) {
+                val started = runCatching { onMintGeminiLive() }
+                    .onSuccess { minted ->
+                        backend = LiveCallBackend.GeminiLive
+                        geminiController.start(minted, botName)
+                    }.isSuccess
+                if (started) return@LaunchedEffect
+            }
+        }
+        if (backendPref == "auto" && !localLiveWsUrl.isNullOrBlank()) {
+            val ok = runCatching { onProbeLocalLive() }.getOrDefault(false)
+            if (ok) {
+                backend = LiveCallBackend.LocalLive
+                localController.start(localLiveWsUrl)
+                return@LaunchedEffect
+            }
+        }
+        backend = LiveCallBackend.ClassicHermes
     }
 
     // Set up Classic Hermes SpeechRecognizer + TTS loop when in Classic mode
@@ -264,6 +295,7 @@ fun LiveCallOverlay(
     DisposableEffect(Unit) {
         onDispose {
             geminiController.close()
+            localController.close()
             runCatching { speechRecognizer?.destroy() }
             runCatching {
                 tts.stop()
@@ -294,11 +326,31 @@ fun LiveCallOverlay(
         }
     }
 
-    val activePhase = if (backend == LiveCallBackend.GeminiLive) geminiState.phase else classicPhase
-    val activeMic = if (backend == LiveCallBackend.GeminiLive) geminiState.micLevel else classicMicLevel
-    val activeOut = if (backend == LiveCallBackend.GeminiLive) geminiState.assistantLevel else if (classicPhase == LiveCallPhase.Speaking) 0.55f else 0f
-    val activeTranscript = if (backend == LiveCallBackend.GeminiLive) geminiState.transcript else classicTranscript
-    val activeError = if (backend == LiveCallBackend.GeminiLive) geminiState.errorMessage else statusError
+    val activePhase = when (backend) {
+        LiveCallBackend.GeminiLive -> geminiState.phase
+        LiveCallBackend.LocalLive -> localState.phase
+        else -> classicPhase
+    }
+    val activeMic = when (backend) {
+        LiveCallBackend.GeminiLive -> geminiState.micLevel
+        LiveCallBackend.LocalLive -> localState.micLevel
+        else -> classicMicLevel
+    }
+    val activeOut = when (backend) {
+        LiveCallBackend.GeminiLive -> geminiState.assistantLevel
+        LiveCallBackend.LocalLive -> localState.assistantLevel
+        else -> if (classicPhase == LiveCallPhase.Speaking) 0.55f else 0f
+    }
+    val activeTranscript = when (backend) {
+        LiveCallBackend.GeminiLive -> geminiState.transcript
+        LiveCallBackend.LocalLive -> localState.transcript
+        else -> classicTranscript
+    }
+    val activeError = when (backend) {
+        LiveCallBackend.GeminiLive -> geminiState.errorMessage
+        LiveCallBackend.LocalLive -> localState.errorMessage
+        else -> statusError
+    }
     val listState = rememberLazyListState()
 
     LaunchedEffect(activeTranscript.size) {
@@ -332,6 +384,7 @@ fun LiveCallOverlay(
                 val modeSubtitle = when (backend) {
                     LiveCallBackend.Probing -> "Connecting live voice…"
                     LiveCallBackend.GeminiLive -> "Gemini Live · ${geminiState.modelLabel}"
+                    LiveCallBackend.LocalLive -> "Local Live · ${localState.modelLabel}"
                     LiveCallBackend.ClassicHermes -> "Hermes Voice Call"
                 }
                 Text(
@@ -423,11 +476,13 @@ fun LiveCallOverlay(
                     IconButton(
                         onClick = {
                             isMuted = !isMuted
-                            if (backend == LiveCallBackend.GeminiLive) {
-                                geminiController.setMuted(isMuted)
-                            } else {
-                                if (isMuted) runCatching { speechRecognizer?.stopListening() }
-                                else startClassicListening()
+                            when (backend) {
+                                LiveCallBackend.GeminiLive -> geminiController.setMuted(isMuted)
+                                LiveCallBackend.LocalLive -> localController.setMuted(isMuted)
+                                else -> {
+                                    if (isMuted) runCatching { speechRecognizer?.stopListening() }
+                                    else startClassicListening()
+                                }
                             }
                         },
                         modifier = Modifier
@@ -483,12 +538,14 @@ fun LiveCallOverlay(
                     if (activePhase == LiveCallPhase.Speaking) {
                         IconButton(
                             onClick = {
-                                if (backend == LiveCallBackend.GeminiLive) {
-                                    geminiController.interruptAssistant()
-                                } else {
-                                    tts.stop()
-                                    classicPhase = LiveCallPhase.Listening
-                                    startClassicListening()
+                                when (backend) {
+                                    LiveCallBackend.GeminiLive -> geminiController.interruptAssistant()
+                                    LiveCallBackend.LocalLive -> localController.interruptAssistant()
+                                    else -> {
+                                        tts.stop()
+                                        classicPhase = LiveCallPhase.Listening
+                                        startClassicListening()
+                                    }
                                 }
                             },
                             modifier = Modifier

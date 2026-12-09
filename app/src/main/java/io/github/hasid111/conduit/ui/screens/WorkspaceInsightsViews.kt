@@ -1,5 +1,9 @@
 package io.github.hasid111.conduit.ui.screens
 
+import android.annotation.SuppressLint
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,9 +27,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -732,3 +740,146 @@ private fun formatCompactTokens(tokens: Long): String = when {
 private fun formatUsd(amount: Double): String =
     if (amount < 0.01 && amount > 0.0) String.format(Locale.US, "$%.4f", amount)
     else String.format(Locale.US, "$%.2f", amount)
+
+// =============================================================================
+// 4. Shared In-App Browser (Phase 11)
+// =============================================================================
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun SharedBrowserSection(
+    onAskHermesWithPage: (promptText: String) -> Unit,
+) {
+    val palette = LocalConduitPalette.current
+    var urlInput by rememberSaveable { mutableStateOf("https://duckduckgo.com") }
+    var currentUrl by rememberSaveable { mutableStateOf("https://duckduckgo.com") }
+    var currentTitle by remember { mutableStateOf("Browser") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = { webViewRef?.takeIf { it.canGoBack() }?.goBack() },
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+            }
+            IconButton(
+                onClick = { webViewRef?.takeIf { it.canGoForward() }?.goForward() },
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Forward", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+            }
+            OutlinedTextField(
+                value = urlInput,
+                onValueChange = { urlInput = it },
+                singleLine = true,
+                placeholder = { Text("Enter URL…") },
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    val trimmed = urlInput.trim()
+                    val normalized = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                        trimmed
+                    } else if (trimmed.contains('.') && !trimmed.contains(' ')) {
+                        "https://$trimmed"
+                    } else {
+                        "https://duckduckgo.com/?q=${android.net.Uri.encode(trimmed)}"
+                    }
+                    currentUrl = normalized
+                    urlInput = normalized
+                    webViewRef?.loadUrl(normalized)
+                },
+            ) { Text("Go") }
+            IconButton(
+                onClick = { webViewRef?.reload() },
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Reload", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = currentTitle,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = {
+                    val wv = webViewRef
+                    if (wv != null) {
+                        wv.evaluateJavascript("(document.body && document.body.innerText ? document.body.innerText.slice(0, 1500) : '')") { raw ->
+                            val excerpt = raw?.trim('"')
+                                ?.replace("\\n", "\n")
+                                ?.replace("\\\"", "\"")
+                                ?.take(1200)
+                                .orEmpty()
+                            val prompt = buildString {
+                                appendLine("Shared page from Conduit Browser:")
+                                appendLine("Title: $currentTitle")
+                                appendLine("URL: $currentUrl")
+                                if (excerpt.isNotBlank()) {
+                                    appendLine()
+                                    appendLine("Excerpt:")
+                                    append(excerpt)
+                                }
+                            }
+                            onAskHermesWithPage(prompt)
+                        }
+                    } else {
+                        onAskHermesWithPage("Shared page: $currentTitle\n$currentUrl")
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.bubbleTop,
+                    contentColor = palette.bubbleInk,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text("Ask Hermes", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            url?.let {
+                                currentUrl = it
+                                urlInput = it
+                            }
+                            view?.title?.takeIf { it.isNotBlank() }?.let { currentTitle = it }
+                        }
+                    }
+                    webChromeClient = WebChromeClient()
+                    loadUrl(currentUrl)
+                    webViewRef = this
+                }
+            },
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        )
+    }
+}

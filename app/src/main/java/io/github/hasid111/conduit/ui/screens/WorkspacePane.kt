@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ThumbDown
@@ -108,6 +109,7 @@ enum class WorkspaceSubTab(val label: String, val icon: ImageVector) {
     Memory("Memory", Icons.Rounded.Psychology),
     Skills("Skills", Icons.Rounded.Extension),
     Usage("Usage", Icons.Rounded.BarChart),
+    Browser("Browser", Icons.Rounded.Public),
 }
 
 @Composable
@@ -115,6 +117,7 @@ fun WorkspacePane(
     workspace: WorkspaceRepository,
     botNames: List<String>,
     onOpenSession: (sessionId: String, title: String, profile: String?) -> Unit,
+    onAskHermesFromBrowser: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
@@ -145,6 +148,7 @@ fun WorkspacePane(
             WorkspaceSubTab.Memory -> workspace.refreshMemory()
             WorkspaceSubTab.Skills -> workspace.refreshSkillsAndToolsets()
             WorkspaceSubTab.Usage -> workspace.refreshUsage()
+            WorkspaceSubTab.Browser -> Unit
         }
     }
 
@@ -181,6 +185,7 @@ fun WorkspacePane(
                             WorkspaceSubTab.Memory -> workspace.refreshMemory()
                             WorkspaceSubTab.Skills -> workspace.refreshSkillsAndToolsets()
                             WorkspaceSubTab.Usage -> workspace.refreshUsage()
+                            WorkspaceSubTab.Browser -> Unit
                         }
                     }
                 },
@@ -283,6 +288,7 @@ fun WorkspacePane(
             WorkspaceSubTab.Memory -> AgentMemorySection(workspace = workspace, botNames = botNames)
             WorkspaceSubTab.Skills -> SkillsAndToolsetsSection(workspace = workspace, botNames = botNames)
             WorkspaceSubTab.Usage -> UsageAnalyticsSection(workspace = workspace, botNames = botNames)
+            WorkspaceSubTab.Browser -> SharedBrowserSection(onAskHermesWithPage = onAskHermesFromBrowser)
         }
     }
 }

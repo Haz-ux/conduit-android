@@ -54,6 +54,13 @@ data class SavedPromptItem(
     val body: String,
 )
 
+@Serializable
+data class ProjectFolder(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val hostPath: String? = null,
+)
+
 data class ConduitPreferences(
     val hostUrl: String? = null,
     val authMode: HermesAuthMode = HermesAuthMode.Open,
@@ -67,8 +74,12 @@ data class ConduitPreferences(
     val chatTextScale: Float = 1.0f,
     val autoExpandThinking: Boolean = false,
     val autoExpandTools: Boolean = false,
+    val readAloudSpeed: Float = 1.0f,
+    val liveVoiceBackendPref: String = "auto",
     val savedHosts: List<SavedHostProfile> = emptyList(),
     val promptVault: List<SavedPromptItem> = emptyList(),
+    val projectFolders: List<ProjectFolder> = emptyList(),
+    val sessionProjects: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -97,8 +108,12 @@ class SecureCredentialStore(private val context: Context) {
             chatTextScale = prefs[KEY_CHAT_TEXT_SCALE] ?: 1.0f,
             autoExpandThinking = prefs[KEY_AUTO_EXPAND_THINKING] ?: false,
             autoExpandTools = prefs[KEY_AUTO_EXPAND_TOOLS] ?: false,
+            readAloudSpeed = prefs[KEY_READ_ALOUD_SPEED] ?: 1.0f,
+            liveVoiceBackendPref = prefs[KEY_LIVE_VOICE_BACKEND] ?: "auto",
             savedHosts = decodeSavedHosts(prefs[KEY_SAVED_HOSTS]),
             promptVault = decodePrompts(prefs[KEY_PROMPT_VAULT]),
+            projectFolders = decodeProjectFolders(prefs[KEY_PROJECT_FOLDERS]),
+            sessionProjects = decodeSessionProjects(prefs[KEY_SESSION_PROJECTS]),
         )
     }
 
@@ -231,6 +246,47 @@ class SecureCredentialStore(private val context: Context) {
         }
     }
 
+    suspend fun setReadAloudSpeed(speed: Float) {
+        dataStore.edit { it[KEY_READ_ALOUD_SPEED] = speed.coerceIn(0.75f, 2.0f) }
+    }
+
+    suspend fun setLiveVoiceBackendPref(pref: String) {
+        dataStore.edit { it[KEY_LIVE_VOICE_BACKEND] = pref }
+    }
+
+    suspend fun createProjectFolder(name: String, hostPath: String?) {
+        dataStore.edit { prefs ->
+            val list = decodeProjectFolders(prefs[KEY_PROJECT_FOLDERS]).toMutableList()
+            list.add(ProjectFolder(name = name.trim(), hostPath = hostPath?.trim()?.takeIf { it.isNotEmpty() }))
+            prefs[KEY_PROJECT_FOLDERS] = ConduitJson.encodeToString(ListSerializer(ProjectFolder.serializer()), list)
+        }
+    }
+
+    suspend fun deleteProjectFolder(projectId: String) {
+        dataStore.edit { prefs ->
+            val updated = decodeProjectFolders(prefs[KEY_PROJECT_FOLDERS]).filterNot { it.id == projectId }
+            prefs[KEY_PROJECT_FOLDERS] = ConduitJson.encodeToString(ListSerializer(ProjectFolder.serializer()), updated)
+            val map = decodeSessionProjects(prefs[KEY_SESSION_PROJECTS]).filterValues { it != projectId }
+            prefs[KEY_SESSION_PROJECTS] = ConduitJson.encodeToString(map)
+        }
+    }
+
+    suspend fun assignSessionProject(sessionId: String, projectId: String?) {
+        dataStore.edit { prefs ->
+            val map = decodeSessionProjects(prefs[KEY_SESSION_PROJECTS]).toMutableMap()
+            if (projectId.isNullOrBlank()) map.remove(sessionId) else map[sessionId] = projectId
+            prefs[KEY_SESSION_PROJECTS] = ConduitJson.encodeToString(map)
+        }
+    }
+
+    private fun decodeProjectFolders(raw: String?): List<ProjectFolder> =
+        if (raw.isNullOrBlank()) emptyList()
+        else runCatching { ConduitJson.decodeFromString(ListSerializer(ProjectFolder.serializer()), raw) }.getOrDefault(emptyList())
+
+    private fun decodeSessionProjects(raw: String?): Map<String, String> =
+        if (raw.isNullOrBlank()) emptyMap()
+        else runCatching { ConduitJson.decodeFromString<Map<String, String>>(raw) }.getOrDefault(emptyMap())
+
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { it[KEY_THEME_MODE] = mode.name }
     }
@@ -310,7 +366,11 @@ class SecureCredentialStore(private val context: Context) {
         private val KEY_CHAT_TEXT_SCALE = floatPreferencesKey("chat_text_scale")
         private val KEY_AUTO_EXPAND_THINKING = booleanPreferencesKey("auto_expand_thinking")
         private val KEY_AUTO_EXPAND_TOOLS = booleanPreferencesKey("auto_expand_tools")
+        private val KEY_READ_ALOUD_SPEED = floatPreferencesKey("read_aloud_speed")
+        private val KEY_LIVE_VOICE_BACKEND = stringPreferencesKey("live_voice_backend_pref")
         private val KEY_SAVED_HOSTS = stringPreferencesKey("saved_hosts_json")
         private val KEY_PROMPT_VAULT = stringPreferencesKey("prompt_vault_json")
+        private val KEY_PROJECT_FOLDERS = stringPreferencesKey("project_folders_json")
+        private val KEY_SESSION_PROJECTS = stringPreferencesKey("session_projects_json")
     }
 }

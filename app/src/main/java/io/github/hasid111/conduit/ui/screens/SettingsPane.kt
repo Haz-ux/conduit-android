@@ -92,6 +92,8 @@ fun SettingsPane(
     onSelectChatTextScale: (Float) -> Unit,
     onToggleAutoExpandThinking: (Boolean) -> Unit,
     onToggleAutoExpandTools: (Boolean) -> Unit,
+    onSelectReadAloudSpeed: (Float) -> Unit = {},
+    onSelectLiveVoiceBackend: (String) -> Unit = {},
     onReconnectNow: () -> Unit,
     onSwitchHost: (SavedHostProfile) -> Unit = {},
     onAddHost: (config: HermesConnectionConfig, label: String, headers: Map<String, String>) -> Unit = { _, _, _ -> },
@@ -333,6 +335,59 @@ fun SettingsPane(
             )
         }
 
+        // 4b. Voice & Live Calls
+        SettingsCard(title = "Voice & Live Calls") {
+            Text(
+                text = "Read Aloud Speed",
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.textSecondary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(1.0f to "1.0×", 1.25f to "1.25×", 1.5f to "1.5×", 1.75f to "1.75×", 2.0f to "2.0×")
+                    .forEach { (speed, label) ->
+                        val isSelected = kotlin.math.abs(preferences.readAloudSpeed - speed) < 0.05f
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onSelectReadAloudSpeed(speed) },
+                            label = { Text(label) },
+                        )
+                    }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = "Live Voice Backend",
+                style = MaterialTheme.typography.labelLarge,
+                color = palette.textSecondary,
+            )
+            Text(
+                text = "Auto prefers Gemini Live when configured, then Local Live (host 24 kHz PCM), then Classic voice.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textTertiary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "auto" to "Auto",
+                    "gemini" to "Gemini Live",
+                    "local" to "Local Live",
+                    "classic" to "Classic",
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = preferences.liveVoiceBackendPref.equals(key, ignoreCase = true),
+                        onClick = { onSelectLiveVoiceBackend(key) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+        }
+
         // 5. Local Storage & Cache
         SettingsCard(title = "Local Storage & Cache") {
             SettingsInfoRow("Cached Chats", cachedSessionsCount.toString())
@@ -399,11 +454,52 @@ fun SettingsPane(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 OutlinedButton(
                     onClick = { showAddHostDialog = true },
                     shape = RoundedCornerShape(999.dp),
                 ) { Text("Add Host / Headers") }
+
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val scanner = com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(context)
+                            scanner.startScan()
+                                .addOnSuccessListener { barcode ->
+                                    val raw = barcode.rawValue?.trim().orEmpty()
+                                    if (raw.isNotBlank()) {
+                                        val parsedUrl = if (raw.startsWith("conduit://pair", ignoreCase = true)) {
+                                            android.net.Uri.parse(raw).getQueryParameter("url").orEmpty()
+                                        } else raw
+                                        val normalized = runCatching { HermesUrlNormalizer.normalizeBaseUrl(parsedUrl) }.getOrNull()
+                                        if (!normalized.isNullOrBlank()) {
+                                            val cfg = HermesConnectionConfig(
+                                                baseUrl = normalized,
+                                                authMode = HermesAuthMode.Open,
+                                            )
+                                            onAddHost(
+                                                cfg,
+                                                normalized.removePrefix("https://").removePrefix("http://").substringBefore('/'),
+                                                emptyMap(),
+                                            )
+                                            statusNotice = "Paired with $normalized via QR."
+                                        } else {
+                                            statusNotice = "QR did not contain a valid Hermes URL."
+                                        }
+                                    }
+                                }
+                                .addOnFailureListener { err ->
+                                    statusNotice = "QR scanner unavailable: ${err.message}"
+                                }
+                        }.onFailure { err ->
+                            statusNotice = "QR scanner unavailable: ${err.message}"
+                        }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                ) { Text("Scan QR") }
 
                 OutlinedButton(
                     onClick = {

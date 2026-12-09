@@ -275,6 +275,32 @@ class ConduitRepository(
     suspend fun togglePinnedMessage(messageId: String) =
         credentialStore.togglePinnedMessage(messageId)
 
+    suspend fun setReadAloudSpeed(speed: Float) =
+        credentialStore.setReadAloudSpeed(speed)
+
+    suspend fun setLiveVoiceBackendPref(pref: String) =
+        credentialStore.setLiveVoiceBackendPref(pref)
+
+    suspend fun createProjectFolder(name: String, hostPath: String?) =
+        credentialStore.createProjectFolder(name, hostPath)
+
+    suspend fun deleteProjectFolder(projectId: String) =
+        credentialStore.deleteProjectFolder(projectId)
+
+    suspend fun assignSessionProject(sessionId: String, projectId: String?) =
+        credentialStore.assignSessionProject(sessionId, projectId)
+
+    suspend fun probeLocalLiveAvailable(): Boolean {
+        val baseUrl = activeBaseUrl ?: return false
+        return io.github.hasid111.conduit.data.voice.HermesVoiceApi.probeLocalLive(authClient, baseUrl)
+    }
+
+    fun buildLocalLiveWsUrl(): String? {
+        val baseUrl = activeBaseUrl ?: return null
+        val wsBase = baseUrl.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://").trimEnd('/')
+        return "$wsBase/api/plugins/conduit_push/local-live/socket"
+    }
+
     suspend fun getKnownProfileNames(): List<String> = withContext(Dispatchers.IO) {
         runCatching { dao.observeBots().first().map { it.name } }.getOrDefault(emptyList())
     }
