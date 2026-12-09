@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -106,7 +107,12 @@ fun ChatsPane(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalConduitPalette.current
+    val focusManager = LocalFocusManager.current
     var showArchived by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        focusManager.clearFocus(force = true)
+    }
     var selectedProfileFilter by rememberSaveable { mutableStateOf<String?>(null) } // null = All Profiles
     var profileMenuExpanded by remember { mutableStateOf(false) }
     var showNewChatProfilePicker by remember { mutableStateOf(false) }
