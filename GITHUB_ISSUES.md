@@ -66,14 +66,10 @@ Tracking file for GitHub issues. Each finding below maps to a GitHub issue to be
 **Fix:** Add WebView-based OAuth/OIDC login flow and optional Cloudflare service-token header injection behind a feature flag.
 
 ### Issue #14 — MEDIUM: Attachment handling trusts MIME/type only
-**File:** `AttachmentHelper.kt` — `prepareUpload()`  
-**Risk:** Spoofed image MIME could contain executables or polyglots. 16 MB cap is the only guard.  
-**Fix:** Add magic-byte file type verification. Reject executables/scripts (`.apk`, `.exe`, `.sh`, `.ps1`, `.jar`). Scan for image polyglots before base64 encoding.
+**Status: FIXED** — `AttachmentHelper.kt`: magic-byte file type verification added. Rejects PE/ELF/shell/zip/PDF executables and polyglots. Image MIME must match detected magic bytes. (#14)
 
 ### Issue #15 — MEDIUM: Media path extraction from server data
-**File:** `MediaExtractor.kt` — `unquotePath()`/`extract()`  
-**Risk:** Server-supplied `@image:`/`@file:`/`MEDIA:` paths rendered in UI. Paths with `..` or special chars could confuse UI or leak local file references.  
-**Fix:** Sanitize extracted paths: reject `..`, absolute paths, null bytes before displaying or passing to `/api/fs/read-data-url`.
+**Status: FIXED** — `MediaExtractor.kt`: `unquotePath()` now returns nullable and rejects path traversal (`..`), absolute paths, null bytes, and Windows drive letters. Server-supplied `@image:`/`@file:`/`MEDIA:` paths are sanitized before use. (#15)
 
 ### Issue #16 — MEDIUM: Markdown link handling not restricted
 **File:** `MarkdownRenderer.kt` — `buildAnnotatedString`, `LinkAnnotation`, `LocalUriHandler`  
@@ -83,12 +79,10 @@ Tracking file for GitHub issues. Each finding below maps to a GitHub issue to be
 ## Phase 4 — Hardening / Hygiene
 
 ### Issue #17 — LOW: ProGuard rules minimal
-**File:** `app/proguard-rules.pro`  
-**Fix:** Add `-keep` rules for entry points; obfuscate everything else. Verify reflection/serialization still works.
+**Status: FIXED** — `app/proguard-rules.pro`: Android entry point keep rules (Activity, Service, BroadcastReceiver, etc.), Room entities/DAOs, ConduitApplication/Repository reflection protections, kotlinx serialization classes, JNI/SafeParcelable rules. (#17)
 
 ### Issue #18 — LOW: Bleeding-edge compile/target SDK
-**File:** `app/build.gradle.kts` — `compileSdk = 36`, `targetSdk = 35`, `minSdk = 31`  
-**Fix:** Pin `compileSdk = 35` (stable), `targetSdk = 35`, `minSdk = 24` unless API 31+ features are needed. Verify SDK installed before building.
+**Status: FIXED** — `app/build.gradle.kts`: `compileSdk 36 → 35` (stable). `targetSdk 35` unchanged. `minSdk 31` unchanged (API 31+ features used). (#18)
 
 ### Issue #19 — LOW: No instrumented tests
 **Risk:** UI/integration behavior (auth flow, WebSocket reconnect, notification delivery) not covered by device tests.  
