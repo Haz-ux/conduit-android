@@ -4,6 +4,10 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.pm.Signature
+import android.util.Base64
+import java.security.MessageDigest
 import io.github.hasid111.conduit.data.local.ConduitDatabase
 import io.github.hasid111.conduit.data.local.CrashLogStore
 import io.github.hasid111.conduit.data.local.SecureCredentialStore
@@ -18,6 +22,7 @@ class ConduitApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        verifyAppSignatureOrExit()
         CrashLogStore.install(this)
         createNotificationChannels()
 
@@ -68,5 +73,49 @@ class ConduitApplication : Application() {
         const val CHANNEL_STATUS = "conduit_listener_status"
         const val CHANNEL_APPROVALS = "conduit_needs_you"
         const val CHANNEL_REPLIES = "conduit_replies_v2"
+
+        /**
+         * Expected SHA-256 fingerprint of the app's signing certificate.
+         * Haz must set this to the fingerprint of the certificate used to sign
+         * release/debug builds. Compute with:
+         *   keytool -printcert -jarfile app-release.apk | grep SHA256
+         * If left empty, signature verification is bypassed (not recommended for
+         * production builds).
+         */
+        const val EXPECTED_SIGNING_FINGERPRINT_SHA256 = ""
+    }
+
+    /**
+     * Verifies the installed package's signing certificate against the expected
+     * fingerprint. Aborts the process if the signatures don't match, preventing
+     * a tampered or re-signed APK from running.
+     */
+    private fun verifyAppSignatureOrExit() {
+        val expected = EXPECTED_SIGNING_FINGERPRINT_SHA256.takeIf { it.isNotBlank() }
+        if (expected == null) return // Verification not configured; skip.
+
+        val packageName = packageName
+        val signatures: Array<Signature>? = try {
+            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingCertificateChain
+        } catch (e: PackageManager.NameNotFoundException) {
+            return
+        }
+
+        if (signatures == null || signatures.isEmpty()) {
+            throw SecurityException("No signing certificates found for $packageName")
+        }
+
+        val actualFingerprints = signatures.map { sig ->
+            val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+            Base64.encodeToString(digest, Base64.NO_WRAP)
+        }.toSet()
+
+        if (!actualFingerprints.contains(expected.lowercase())) {
+            throw SecurityException(
+                "App signature verification failed. Expected fingerprint $expected " +
+                    "but found $actualFingerprints. The APK may be tampered or re-signed."
+            )
+        }
     }
 }

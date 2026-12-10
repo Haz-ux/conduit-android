@@ -248,27 +248,51 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun promptBiometricUnlock() {
-        runCatching {
-            val prompt = BiometricPrompt.Builder(this)
-                .setTitle("Unlock Conduit")
-                .setSubtitle("Authenticate to access your Hermes chats")
-                .setAllowedAuthenticators(
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                )
-                .build()
-            prompt.authenticate(
-                CancellationSignal(),
-                mainExecutor,
-                object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                        unlockedState.value = true
-                    }
-                },
-            )
-        }.onFailure {
-            // If device has no screen lock / biometrics enrolled, don't trap the user
-            unlockedState.value = true
+        val biometricManager = BiometricManager.from(this)
+        val canAuthenticate = when {
+            biometricManager.canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            ) == BiometricManager.BIOMETRIC_SUCCESS -> true
+            else -> false
         }
+
+        if (!canAuthenticate) {
+            // No biometric hardware or no credentials enrolled: do not auto-unlock.
+            // Present the lock screen and let Haz explicitly choose to bypass.
+            unlockedState.value = false
+            return
+        }
+
+        val prompt = BiometricPrompt.Builder(this)
+            .setTitle("Unlock Conduit")
+            .setSubtitle("Authenticate to access your Hermes chats")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+            .build()
+
+        prompt.authenticate(
+            CancellationSignal(),
+            mainExecutor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: BiometricPrompt.AuthenticationResult?
+                ) {
+                    unlockedState.value = true
+                }
+
+                override fun onAuthenticationFailed() {
+                    // Authentication failed — keep the app locked.
+                    unlockedState.value = false
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                    // Recoverable or permanent error — keep the app locked.
+                    unlockedState.value = false
+                }
+            },
+        )
     }
 }

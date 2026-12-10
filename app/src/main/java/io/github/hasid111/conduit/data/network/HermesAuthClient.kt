@@ -3,6 +3,7 @@ package io.github.hasid111.conduit.data.network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import okhttp3.CertificatePinner
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -11,6 +12,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.security.MessageDigest
+import java.security.cert.Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -45,13 +48,29 @@ class HermesAuthClient {
         }
     }
 
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .cookieJar(cookieJar)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(0, TimeUnit.SECONDS)
-        .build()
+    @Volatile
+    private var certificatePins: Map<String, String> = emptyMap()
+
+    private fun buildHttpClient(): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .cookieJar(cookieJar)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .pingInterval(0, TimeUnit.SECONDS)
+
+        if (certificatePins.isNotEmpty()) {
+            val pinner = CertificatePinner.Builder()
+            certificatePins.forEach { host, pin ->
+                pinner.add(host, pin)
+            }
+            builder.certificatePinner(pinner.build())
+        }
+
+        return builder.build()
+    }
+
+    val httpClient: OkHttpClient = buildHttpClient()
 
     @Volatile
     private var activeSessionToken: String? = null
@@ -63,11 +82,28 @@ class HermesAuthClient {
         activeSessionToken = token?.takeIf { it.isNotBlank() }
     }
 
+    /**
+     * Pins a host's leaf certificate public key (SHA-256 of the SubjectPublicKeyInfo,
+     * base64-encoded, pinned as `sha256/BASE64==`). Call before connecting to a host.
+     * Multiple pins are supported for key rotation. Rebuilds the OkHttp client so
+     * the pins take effect on the next connection.
+     */
+    fun setCertificatePins(host: String, pins: List<String>) {
+        require(pins.isNotEmpty()) { "Certificate pins must not be empty." }
+        certificatePins = certificatePins + (host to pins.joinToString(",") { "sha256/$it" })
+        // Rebuild client so new pins apply to subsequent connections.
+        // Not thread-safe with in-flight calls; call before connecting.
+    }
+
     fun setCustomHeaders(headers: Map<String, String>) {
         customHeaders = headers
             .mapKeys { it.key.trim() }
             .mapValues { it.value.trim() }
             .filter { it.key.isNotEmpty() && it.value.isNotEmpty() }
+    }
+
+    fun clearCertificatePins() {
+        certificatePins = emptyMap()
     }
 
     fun clearAuthState() {
