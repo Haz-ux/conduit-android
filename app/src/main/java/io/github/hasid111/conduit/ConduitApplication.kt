@@ -100,7 +100,7 @@ class ConduitApplication : Application() {
         } catch (e: PackageManager.NameNotFoundException) {
             return
         }
-        val signatures: Array<Signature>? = info?.signingCertificateChain
+        val signatures: Array<Signature>? = info?.signatures
 
         if (signatures == null || signatures.isEmpty()) {
             throw SecurityException("No signing certificates found for $packageName")
