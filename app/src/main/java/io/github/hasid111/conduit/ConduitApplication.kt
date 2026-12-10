@@ -95,12 +95,12 @@ class ConduitApplication : Application() {
         if (expected == null) return // Verification not configured; skip.
 
         val packageName = packageName
-        val signatures: Array<Signature>? = try {
+        val info = try {
             packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-                .signingCertificateChain
         } catch (e: PackageManager.NameNotFoundException) {
             return
         }
+        val signatures: Array<Signature>? = info?.signingCertificateChain
 
         if (signatures == null || signatures.isEmpty()) {
             throw SecurityException("No signing certificates found for $packageName")

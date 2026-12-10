@@ -248,7 +248,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun promptBiometricUnlock() {
-        val biometricManager = BiometricManager.from(this)
+        val biometricManager = BiometricManager.from(this@MainActivity)
         val canAuthenticate = when {
             biometricManager.canAuthenticate(
                 BiometricManager.Authenticators.BIOMETRIC_WEAK or
