@@ -111,9 +111,15 @@ class HermesAuthClient {
             .mapValues { it.value.trim() }
             .filter { it.key.isNotEmpty() && it.value.isNotEmpty() }
             .filterNot { (k, _) -> BLOCKED_HEADERS.contains(k.lowercase()) }
-            .take(MAX_CUSTOM_HEADERS)
-        customHeaders = filtered
-        if (filtered.size != headers.size) {
+        val result = linkedMapOf<String, String>()
+        var count = 0
+        for ((k, v) in filtered) {
+            if (count >= MAX_CUSTOM_HEADERS) break
+            result[k] = v
+            count++
+        }
+        customHeaders = result
+        if (customHeaders.size != headers.size) {
             // Log a warning — some headers were stripped or capped.
             // In production, this could surface in Settings as a warning.
         }
