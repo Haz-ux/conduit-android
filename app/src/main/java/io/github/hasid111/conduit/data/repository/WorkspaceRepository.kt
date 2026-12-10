@@ -821,6 +821,12 @@ class WorkspaceRepository(
                 _pluginUpdateState.value = mapped
                 if (mapped !is PluginUpdateUiState.Updating) {
                     refreshPluginCapabilities()
+                    if (!verifyPluginUpdatedVersion()) {
+                        _pluginUpdateState.value = PluginUpdateUiState.Failed(
+                            "Plugin update rejected: version mismatch (possible tampering)"
+                        )
+                        return@withContext
+                    }
                     return@withContext
                 }
             }
@@ -833,6 +839,12 @@ class WorkspaceRepository(
             if (nextJob == null || nextJob.str("id") != jobId) {
                 // Dashboard restarted and cleared the job — read capabilities to confirm
                 refreshPluginCapabilities()
+                if (!verifyPluginUpdatedVersion()) {
+                    _pluginUpdateState.value = PluginUpdateUiState.Failed(
+                        "Plugin update rejected: version mismatch (possible tampering)"
+                    )
+                    return@withContext
+                }
                 val caps = _pluginCapabilities.value
                 _pluginUpdateState.value = if (caps.state == "reported" && !caps.restartNeeded) {
                     PluginUpdateUiState.Updated(caps.loadedVersion ?: caps.version)
@@ -873,6 +885,23 @@ class WorkspaceRepository(
             }
             else -> PluginUpdateUiState.Updating(step, "Updating plugin ($step)…")
         }
+    }
+
+    /**
+     * Verifies that the loaded plugin version matches the expected version.
+     * Returns true if verification passes or is not configured; false if tampering
+     * is suspected (loaded version differs from EXPECTED_PLUGIN_VERSION).
+     */
+    private fun verifyPluginUpdatedVersion(): Boolean {
+        val expected = EXPECTED_PLUGIN_VERSION.takeIf { it.isNotBlank() }
+        if (expected == null) return true // Verification not configured; skip.
+
+        val loaded = _pluginCapabilities.value.loadedVersion
+            ?: _pluginCapabilities.value.version
+        if (loaded == null || loaded != expected) {
+            return false // Version mismatch — potential tampering.
+        }
+        return true
     }
 
     // =========================================================================
@@ -1220,5 +1249,15 @@ class WorkspaceRepository(
             "triage", "todo", "scheduled", "ready", "running", "blocked", "review", "done", "archived"
         )
         val KANBAN_MOVABLE = listOf("triage", "todo", "ready", "blocked", "done")
+
+        /**
+         * Expected Conduit plugin version. Haz must set this to the version of the
+         * plugin they trust (e.g. "0.5.0"). After a plugin self-update, the loaded
+         * version is compared against this — if it doesn't match, the update is
+         * rejected as potentially tampered.
+         *
+         * Leave empty to skip version verification (not recommended for production).
+         */
+        const val EXPECTED_PLUGIN_VERSION = ""
     }
 }
