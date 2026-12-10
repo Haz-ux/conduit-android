@@ -25,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import android.util.LruCache
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,19 +38,25 @@ import java.util.concurrent.atomic.AtomicInteger
 class ConduitListenerService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val seenInboxIds = Collections.synchronizedSet(mutableSetOf<String>())
-    private val streamedBuffers = ConcurrentHashMap<String, StringBuilder>()
-    private val seenSessionTimestamps = ConcurrentHashMap<String, Long>()
-    private val seenSessionPreviews = ConcurrentHashMap<String, String>()
-    private val recentDirectNotifyAt = ConcurrentHashMap<String, Long>()
+    // Bounded caches — prevent unbounded memory growth on long-running sessions.
+    private val seenInboxIds = LruCache<String, Unit>(1000) // bounded set of seen inbox session IDs
+    private val streamedBuffers = LruCache<String, StringBuilder>(50) // partial message buffers
+    private val seenSessionTimestamps = LruCache<String, Long>(100) // last-known session timestamps
+    private val seenSessionPreviews = LruCache<String, String>(100) // last-known session previews
+    private val recentDirectNotifyAt = LruCache<String, Long>(100) // per-session last-notify time
     // Monotonic counter for notification IDs — replaces hashCode() which can
     // collide between different session IDs / prompt IDs and cancel the wrong alert.
     private val notificationIdCounter = AtomicInteger(0)
     // Maps logical notification key -> assigned counter ID, so cancellations match.
-    private val notificationIdMap = ConcurrentHashMap<String, Int>()
+    private val notificationIdMap = LruCache<String, Int>(1000)
 
-    private fun notificationIdFor(key: String): Int =
-        notificationIdMap.getOrPut(key) { notificationIdCounter.incrementAndGet() }
+    private fun notificationIdFor(key: String): Int {
+        val existing = notificationIdMap.get(key)
+        if (existing != null) return existing
+        val newId = notificationIdCounter.incrementAndGet()
+        notificationIdMap.put(key, newId)
+        return newId
+    }
 
     @Volatile
     private var inboxSeeded = false
@@ -141,24 +148,24 @@ class ConduitListenerService : Service() {
         val sessions = runCatching { repo.activeSessions.first() }.getOrDefault(emptyList())
         if (!sessionsSeeded) {
             sessions.forEach { s ->
-                seenSessionTimestamps[s.id] = s.lastActiveMillis
-                seenSessionPreviews[s.id] = s.preview
+                seenSessionTimestamps.put(s.id, s.lastActiveMillis)
+                seenSessionPreviews.put(s.id, s.preview)
             }
             if (sessions.isNotEmpty()) sessionsSeeded = true
             return
         }
         val now = System.currentTimeMillis()
         for (s in sessions) {
-            val prevTs = seenSessionTimestamps[s.id]
-            val prevPreview = seenSessionPreviews[s.id]
-            seenSessionTimestamps[s.id] = s.lastActiveMillis
-            seenSessionPreviews[s.id] = s.preview
+            val prevTs = seenSessionTimestamps.get(s.id)
+            val prevPreview = seenSessionPreviews.get(s.id)
+            seenSessionTimestamps.put(s.id, s.lastActiveMillis)
+            seenSessionPreviews.put(s.id, s.preview)
 
             val updated = (prevTs == null && s.unread) ||
                 (prevTs != null && s.lastActiveMillis > prevTs && s.preview.isNotBlank() && s.preview != prevPreview)
             if (!updated) continue
 
-            val lastDirect = recentDirectNotifyAt[s.id] ?: 0L
+            val lastDirect = recentDirectNotifyAt.get(s.id) ?: 0L
             if (now - lastDirect < 12_000L) continue
 
             // Suppress chat notification if the user currently has this chat open in the foreground
@@ -182,12 +189,12 @@ class ConduitListenerService : Service() {
         runCatching { repo.workspace.refreshInbox(profiles) }
         val items = repo.workspace.inbox.value.items
         if (!inboxSeeded) {
-            items.forEach { seenInboxIds.add(it.sessionId) }
+            items.forEach { seenInboxIds.put(it.sessionId, Unit) }
             inboxSeeded = true
             return
         }
         for (item in items) {
-            if (seenInboxIds.add(item.sessionId)) {
+            if (seenInboxIds.put(item.sessionId, Unit) == null) {
                 val profTag = item.profile?.takeIf { it.isNotBlank() && it != "default" }?.let { " · @$it" }.orEmpty()
                 postAlertNotification(
                     channelId = ConduitApplication.CHANNEL_REPLIES,
@@ -248,7 +255,11 @@ class ConduitListenerService : Service() {
                 val chunk = event.payload["text"]?.jsonPrimitive?.contentOrNull
                     ?: event.payload["delta"]?.jsonPrimitive?.contentOrNull
                     ?: return
-                val sb = streamedBuffers.getOrPut(sid) { StringBuilder() }
+                val sb = streamedBuffers.get(sid)?.also { } ?: run {
+                    val newSb = StringBuilder()
+                    streamedBuffers.put(sid, newSb)
+                    newSb
+                }
                 if (sb.length < 1000) sb.append(chunk)
             }
 
@@ -263,9 +274,9 @@ class ConduitListenerService : Service() {
                         ?.takeIf { it.isNotEmpty() }
                     ?: buffered
                 if (text == "[SILENT]" || text == "NO_REPLY") return
-                recentDirectNotifyAt[sid] = System.currentTimeMillis()
+                recentDirectNotifyAt.put(sid, System.currentTimeMillis())
                 repo.equivalentSessionIds(sid).forEach { eqId ->
-                    recentDirectNotifyAt[eqId] = System.currentTimeMillis()
+                    recentDirectNotifyAt.put(eqId, System.currentTimeMillis())
                 }
                 if (ActiveChatTracker.isAnySessionActivelyOpen(repo.equivalentSessionIds(sid))) return
                 postAlertNotification(

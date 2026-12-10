@@ -96,8 +96,9 @@ class ConduitRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     // Maps stored DB session IDs <-> live gateway session IDs returned by session.create / session.resume
-    private val storedToLiveId = ConcurrentHashMap<String, String>()
-    private val liveToStoredId = ConcurrentHashMap<String, String>()
+    // Bounded to prevent unbounded growth on long-running sessions.
+    private val storedToLiveId = LruCache<String, String>(200)
+    private val liveToStoredId = LruCache<String, String>(200)
 
     // LRU cache for decoded host images loaded via /api/fs/read-data-url (16 MB budget)
     private val imageCache = object : LruCache<String, ByteArray>(16 * 1024 * 1024) {
@@ -105,8 +106,8 @@ class ConduitRepository(
     }
 
     // In-memory cache for custom bot avatars fetched via profiles.get_asset
-    private val botAvatarCache = ConcurrentHashMap<String, ByteArray>()
-    private val missingBotAvatars = ConcurrentHashMap.newKeySet<String>()
+    private val botAvatarCache = LruCache<String, ByteArray>(20)
+    private val missingBotAvatars = LruCache<String, Unit>(100)
 
     @Volatile
     private var serverSearchSupported: Boolean = true
@@ -144,13 +145,13 @@ class ConduitRepository(
     private val _hostDiagnostics = MutableStateFlow(HostDiagnostics())
     val hostDiagnostics: StateFlow<HostDiagnostics> = _hostDiagnostics.asStateFlow()
 
-    private val modelConfirmTokens = ConcurrentHashMap<String, String>()
-    private val composerDrafts = ConcurrentHashMap<String, String>()
+    private val modelConfirmTokens = LruCache<String, String>(50)
+    private val composerDrafts = LruCache<String, String>(100)
 
-    fun getDraft(sessionKey: String): String = composerDrafts[sessionKey].orEmpty()
+    fun getDraft(sessionKey: String): String = composerDrafts.get(sessionKey).orEmpty()
 
     fun saveDraft(sessionKey: String, text: String) {
-        if (text.isEmpty()) composerDrafts.remove(sessionKey) else composerDrafts[sessionKey] = text
+        if (text.isEmpty()) composerDrafts.remove(sessionKey) else composerDrafts.put(sessionKey, text)
     }
 
     @Volatile
@@ -221,8 +222,8 @@ class ConduitRepository(
             gatewayClient.disconnect()
             authClient.clearAuthState()
             clearLocalCache()
-            storedToLiveId.clear()
-            liveToStoredId.clear()
+            storedToLiveId.evictAll()
+            liveToStoredId.evictAll()
             _pendingNeedsYou.value = emptyList()
             _streamingTurn.value = null
         }
@@ -257,8 +258,8 @@ class ConduitRepository(
         authClient.clearAuthState()
         credentialStore.clearConnection()
         activeBaseUrl = null
-        storedToLiveId.clear()
-        liveToStoredId.clear()
+        storedToLiveId.evictAll()
+        liveToStoredId.evictAll()
         _pendingNeedsYou.value = emptyList()
         _streamingTurn.value = null
     }
@@ -307,8 +308,8 @@ class ConduitRepository(
 
     fun equivalentSessionIds(sessionId: String): Set<String> = buildSet {
         add(sessionId)
-        storedToLiveId[sessionId]?.let { add(it) }
-        liveToStoredId[sessionId]?.let { add(it) }
+        storedToLiveId.get(sessionId)?.let { add(it) }
+        liveToStoredId.get(sessionId)?.let { add(it) }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) = credentialStore.setThemeMode(mode)
@@ -326,8 +327,8 @@ class ConduitRepository(
 
     suspend fun clearLocalCache() = withContext(Dispatchers.IO) {
         imageCache.evictAll()
-        botAvatarCache.clear()
-        missingBotAvatars.clear()
+        botAvatarCache.evictAll()
+        missingBotAvatars.evictAll()
         dao.clearSessionsByArchive(false)
         dao.clearSessionsByArchive(true)
         dao.clearBots()
@@ -399,7 +400,7 @@ class ConduitRepository(
             return@withContext null
         }
 
-        val liveId = storedToLiveId[sessionId] ?: resumeForLiveId(sessionId, profile)
+        val liveId = storedToLiveId.get(sessionId) ?: resumeForLiveId(sessionId, profile)
         val isCanonical = gatewayClient.sessionAuthority.value
         val tokenKey = "$liveId\n$model\n$provider"
 
@@ -409,7 +410,7 @@ class ConduitRepository(
                 put("model", model)
                 put("provider", provider)
                 if (confirmed) {
-                    modelConfirmTokens[tokenKey]?.let { put("confirm", it) }
+                    modelConfirmTokens.get(tokenKey)?.let { put("confirm", it) }
                 }
             }
             val params = buildJsonObject {
@@ -423,7 +424,7 @@ class ConduitRepository(
             }
             val res = gatewayClient.rpc("session.mutate", params) as? JsonObject
             if (res?.get("confirm_required").asBooleanOrNull() == true) {
-                res?.get("confirm").asStringOrNull()?.let { modelConfirmTokens[tokenKey] = it }
+                res?.get("confirm").asStringOrNull()?.let { modelConfirmTokens.put(tokenKey, it) }
                 return@withContext res?.get("confirm_message").asStringOrNull()
                     ?: "Confirm switching to $model?"
             }
@@ -465,7 +466,7 @@ class ConduitRepository(
             _activeChatMeta.update { it.copy(sessionId = null, reasoning = effort) }
             return@withContext
         }
-        val liveId = storedToLiveId[sessionId] ?: resumeForLiveId(sessionId, profile)
+        val liveId = storedToLiveId.get(sessionId) ?: resumeForLiveId(sessionId, profile)
         val params = buildJsonObject {
             put("session_id", liveId)
             put("key", "reasoning")
@@ -485,7 +486,7 @@ class ConduitRepository(
             _activeChatMeta.update { it.copy(sessionId = null, yolo = enabled) }
             return@withContext
         }
-        val liveId = storedToLiveId[sessionId] ?: resumeForLiveId(sessionId, profile)
+        val liveId = storedToLiveId.get(sessionId) ?: resumeForLiveId(sessionId, profile)
         val params = buildJsonObject {
             put("session_id", liveId)
             put("key", "yolo")
@@ -501,7 +502,7 @@ class ConduitRepository(
         text: String,
         profile: String? = null,
     ) = withContext(Dispatchers.IO) {
-        val liveId = storedToLiveId[sessionId] ?: sessionId
+        val liveId = storedToLiveId.get(sessionId) ?: sessionId
         val isCanonical = gatewayClient.sessionAuthority.value
         val params = buildJsonObject {
             put("session_id", liveId)
@@ -519,7 +520,7 @@ class ConduitRepository(
         focus: String? = null,
         profile: String? = null,
     ) = withContext(Dispatchers.IO) {
-        val liveId = storedToLiveId[sessionId] ?: resumeForLiveId(sessionId, profile)
+        val liveId = storedToLiveId.get(sessionId) ?: resumeForLiveId(sessionId, profile)
         val isCanonical = gatewayClient.sessionAuthority.value
         if (isCanonical) {
             val snap = activeBaseUrl?.let { fetchMutationSnapshot(it, sessionId, profile) }
@@ -725,7 +726,7 @@ class ConduitRepository(
                 )
             }
             botAvatarCache.remove(botName)
-            missingBotAvatars += botName
+            missingBotAvatars.put(botName, Unit)
         }
 
         val configParams = buildJsonObject {
@@ -876,7 +877,7 @@ class ConduitRepository(
         val (storedId, liveId) = if (sessionId == null) {
             createNewSession(profile = profile)
         } else {
-            val existingLive = storedToLiveId[sessionId]
+            val existingLive = storedToLiveId.get(sessionId)
             if (existingLive != null) {
                 sessionId to existingLive
             } else {
@@ -1054,7 +1055,7 @@ class ConduitRepository(
     }
 
     suspend fun stopStreaming(sessionId: String, profile: String? = null) {
-        val liveId = storedToLiveId[sessionId] ?: sessionId
+        val liveId = storedToLiveId.get(sessionId) ?: sessionId
         val isCanonical = gatewayClient.sessionAuthority.value
         val params = buildJsonObject {
             put("session_id", liveId)
@@ -1085,7 +1086,7 @@ class ConduitRepository(
             return@withContext
         }
 
-        val liveId = storedToLiveId[item.sessionId] ?: item.sessionId
+        val liveId = storedToLiveId.get(item.sessionId) ?: item.sessionId
         if (item.isCanonicalAuthority) {
             val params = buildJsonObject {
                 put("session_id", liveId)
@@ -1124,7 +1125,7 @@ class ConduitRepository(
             return@withContext
         }
 
-        val liveId = storedToLiveId[item.sessionId] ?: item.sessionId
+        val liveId = storedToLiveId.get(item.sessionId) ?: item.sessionId
         if (item.isCanonicalAuthority) {
             val params = buildJsonObject {
                 put("session_id", liveId)
@@ -1189,8 +1190,8 @@ class ConduitRepository(
     }
 
     suspend fun loadBotAvatarBytes(profileName: String): ByteArray? = withContext(Dispatchers.IO) {
-        if (profileName.isBlank() || profileName in missingBotAvatars) return@withContext null
-        botAvatarCache[profileName]?.let { return@withContext it }
+        if (profileName.isBlank() || missingBotAvatars.get(profileName) != null) return@withContext null
+        botAvatarCache.get(profileName)?.let { return@withContext it }
 
         val result = runCatching {
             gatewayClient.rpc(
@@ -1204,7 +1205,7 @@ class ConduitRepository(
         }.getOrNull() as? JsonObject ?: return@withContext null
 
         if (result["found"].asBooleanOrNull() != true) {
-            missingBotAvatars += profileName
+            missingBotAvatars.put(profileName, Unit)
             return@withContext null
         }
 
@@ -1212,7 +1213,7 @@ class ConduitRepository(
         val base64Part = rawData.substringAfter("base64,", rawData)
         runCatching {
             val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-            if (bytes.isNotEmpty()) botAvatarCache[profileName] = bytes
+            if (bytes.isNotEmpty()) botAvatarCache.put(profileName, bytes)
             bytes
         }.getOrNull()
     }
@@ -1662,18 +1663,18 @@ class ConduitRepository(
     }
 
     private fun registerSessionMapping(storedId: String, liveId: String) {
-        storedToLiveId[storedId] = liveId
-        liveToStoredId[liveId] = storedId
+        storedToLiveId.put(storedId, liveId)
+        liveToStoredId.put(liveId, storedId)
     }
 
     private fun resolveStoredId(liveOrStoredId: String): String =
-        liveToStoredId[liveOrStoredId] ?: liveOrStoredId
+        liveToStoredId.get(liveOrStoredId) ?: liveOrStoredId
 
     private suspend fun handleGatewayEvent(event: GatewayEventEnvelope) {
         when (event.type) {
             "gateway.ready" -> {
-                storedToLiveId.clear()
-                liveToStoredId.clear()
+                storedToLiveId.evictAll()
+                liveToStoredId.evictAll()
                 refreshSessions(archived = false)
                 refreshBots()
                 refreshGroups()
