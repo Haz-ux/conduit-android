@@ -3,6 +3,9 @@ package io.github.hasid111.conduit.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -26,6 +30,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -242,6 +248,20 @@ object MarkdownParser {
     }
 }
 
+private fun isAllowedUrlScheme(url: String): Boolean {
+    val uri = Uri.parse(url)
+    return when (uri.scheme) {
+        "http", "https" -> true
+        "conduit" -> uri.host == "pair"
+        else -> false
+    }
+}
+
+private fun isExternalHttpUrl(url: String): Boolean {
+    val uri = Uri.parse(url)
+    return uri.scheme in setOf("http", "https")
+}
+
 @Composable
 fun MarkdownText(
     markdown: String,
@@ -250,7 +270,23 @@ fun MarkdownText(
 ) {
     val palette = LocalConduitPalette.current
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
+
+    // URL confirmation dialog state
+    var pendingUrl by remember { mutableStateOf<String?>(null) }
+    val showConfirmation = pendingUrl != null
+
+    // Validated URL opener: only allows http/https (with confirmation) and conduit://pair.
+    // Arbitrary schemes (intent://, content://, file://, custom-scheme://) are blocked.
+    fun safeOpenUrl(url: String) {
+        if (!isAllowedUrlScheme(url)) return
+        if (isExternalHttpUrl(url)) {
+            pendingUrl = url
+        } else {
+            uriHandler.openUri(url)
+        }
+    }
 
     SelectionContainer {
     Column(
@@ -267,7 +303,9 @@ fun MarkdownText(
                         else -> MaterialTheme.typography.titleSmall
                     }
                     Text(
-                        text = buildInlineAnnotatedString(block.text, palette, textColor, uriHandler::openUri),
+                        text = buildInlineAnnotatedString(block.text, palette, textColor) { url ->
+                            safeOpenUrl(url)
+                        },
                         style = style,
                         color = textColor,
                     )
@@ -275,7 +313,9 @@ fun MarkdownText(
 
                 is MarkdownBlock.Paragraph -> {
                     Text(
-                        text = buildInlineAnnotatedString(block.text, palette, textColor, uriHandler::openUri),
+                        text = buildInlineAnnotatedString(block.text, palette, textColor) { url ->
+                            safeOpenUrl(url)
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = textColor,
                     )
@@ -326,7 +366,9 @@ fun MarkdownText(
                                 .background(palette.accent)
                         )
                         Text(
-                            text = buildInlineAnnotatedString(block.text, palette, palette.textSecondary, uriHandler::openUri),
+                            text = buildInlineAnnotatedString(block.text, palette, palette.textSecondary) { url ->
+                                safeOpenUrl(url)
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textSecondary,
                         )
@@ -345,7 +387,9 @@ fun MarkdownText(
                             color = palette.accent,
                         )
                         Text(
-                            text = buildInlineAnnotatedString(block.text, palette, textColor, uriHandler::openUri),
+                            text = buildInlineAnnotatedString(block.text, palette, textColor) { url ->
+                            safeOpenUrl(url)
+                        },
                             style = MaterialTheme.typography.bodyLarge,
                             color = textColor,
                             modifier = Modifier.weight(1f),
@@ -365,7 +409,9 @@ fun MarkdownText(
                             color = palette.accent,
                         )
                         Text(
-                            text = buildInlineAnnotatedString(block.text, palette, textColor, uriHandler::openUri),
+                            text = buildInlineAnnotatedString(block.text, palette, textColor) { url ->
+                            safeOpenUrl(url)
+                        },
                             style = MaterialTheme.typography.bodyLarge,
                             color = textColor,
                             modifier = Modifier.weight(1f),
@@ -386,7 +432,9 @@ fun MarkdownText(
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = buildInlineAnnotatedString(block.text, palette, textColor, uriHandler::openUri),
+                            text = buildInlineAnnotatedString(block.text, palette, textColor) { url ->
+                            safeOpenUrl(url)
+                        },
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 textDecoration = if (block.checked) TextDecoration.LineThrough else TextDecoration.None,
                             ),
@@ -434,8 +482,9 @@ fun MarkdownText(
                                                 row.getOrElse(c) { "" },
                                                 palette,
                                                 textColor,
-                                                uriHandler::openUri,
-                                            ),
+                                            ) { url ->
+                                                safeOpenUrl(url)
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = textColor,
                                             modifier = Modifier.padding(horizontal = 12.dp),
@@ -453,6 +502,47 @@ fun MarkdownText(
             }
         }
     }
+    }
+
+    // External URL confirmation dialog
+    if (showConfirmation) {
+        pendingUrl?.let { url ->
+            AlertDialog(
+                onDismissRequest = { pendingUrl = null },
+                title = { Text("Open external link?") },
+                text = {
+                    Column(modifier = Modifier.widthIn(max = 260.dp)) {
+                        Text(
+                            text = url.take(120),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "This will open $url in your browser.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textTertiary,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            uriHandler.openUri(url)
+                            pendingUrl = null
+                        },
+                    ) {
+                        Text("Open")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { pendingUrl = null },
+                    ) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
     }
 }
 

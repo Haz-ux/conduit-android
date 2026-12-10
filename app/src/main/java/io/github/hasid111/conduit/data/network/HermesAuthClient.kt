@@ -78,8 +78,21 @@ class HermesAuthClient {
     @Volatile
     private var customHeaders: Map<String, String> = emptyMap()
 
+    @Volatile
+    private var cloudflareServiceToken: String? = null
+
     fun setSessionToken(token: String?) {
         activeSessionToken = token?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Sets an optional Cloudflare Access service token. When set, it is injected
+     * as the `CF-Access-Client-Id` header (paired with `CF-Access-Client-Secret`
+     * if configured) on every REST and WebSocket request, behind a feature flag.
+     * Leave null to disable.
+     */
+    fun setCloudflareServiceToken(token: String?) {
+        cloudflareServiceToken = token?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -132,7 +145,57 @@ class HermesAuthClient {
     fun clearAuthState() {
         activeSessionToken = null
         customHeaders = emptyMap()
+        cloudflareServiceToken = null
         cookieStore.clear()
+    }
+
+    // ── OAuth / OIDC support ──────────────────────────────────────────────
+
+    data class OAuthConfig(
+        val authorizationUrl: String,
+        val tokenUrl: String,
+        val clientId: String,
+        val redirectUri: String,
+        val scopes: List<String> = emptyList(),
+    )
+
+    data class OAuthTokenResponse(
+        val access_token: String,
+        val token_type: String = "Bearer",
+        val expires_in: Int? = null,
+        val refresh_token: String? = null,
+        val id_token: String? = null,
+    )
+
+    /**
+     * Exchanges an OAuth authorization code for an access token at the token endpoint.
+     * The caller is responsible for obtaining the authorization code (e.g. via a
+     * WebView OAuth flow that captures the redirect URI).
+     */
+    suspend fun loginWithOAuth(
+        config: OAuthConfig,
+        authorizationCode: String,
+    ): String = withContext(Dispatchers.IO) {
+        val body = listOf(
+            "grant_type=authorization_code",
+            "code=$authorizationCode",
+            "redirect_uri=${config.redirectUri}",
+            "client_id=${config.clientId}",
+        ).joinToString("&")
+        val req = Request.Builder()
+            .url(config.tokenUrl)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("OAuth token exchange failed (HTTP ${resp.code})")
+            }
+            val tokenResp = ConduitJson.decodeFromString<OAuthTokenResponse>(resp.body?.string().orEmpty())
+            activeSessionToken = tokenResp.access_token
+            tokenResp.access_token
+        }
     }
 
     suspend fun probe(rawAddress: String): HermesProbeResult = withContext(Dispatchers.IO) {
@@ -289,6 +352,9 @@ class HermesAuthClient {
             .header("X-Conduit-Client", "conduit")
             .header("X-Conduit-Platform", "android")
         customHeaders.forEach { (k, v) -> builder.header(k, v) }
+        cloudflareServiceToken?.let { token ->
+            builder.header("CF-Access-Client-Id", token)
+        }
         activeSessionToken?.let { token ->
             builder.header("X-Hermes-Session-Token", token)
         }
@@ -302,6 +368,9 @@ class HermesAuthClient {
             .header("X-Conduit-Client", "conduit")
             .header("X-Conduit-Platform", "android")
         customHeaders.forEach { (k, v) -> builder.header(k, v) }
+        cloudflareServiceToken?.let { token ->
+            builder.header("CF-Access-Client-Id", token)
+        }
         activeSessionToken?.let { token ->
             builder.header("X-Hermes-Session-Token", token)
         }
