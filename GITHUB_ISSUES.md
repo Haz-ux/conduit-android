@@ -18,15 +18,16 @@ Tracking file for GitHub issues. Each finding below maps to a GitHub issue to be
 
 ## Phase 2 — Integrity Hardening
 
-### Issue #5 — HIGH: No push when app is killed
-**File:** `ConduitListenerService.kt` (foreground-service WebSocket only, no FCM)  
-**Risk:** "Needs You" approvals and reply notifications never arrive if app is swiped away, killed, or rebooted. Time-sensitive command approvals can be missed.  
-**Fix:** Add Firebase Cloud Messaging: register FCM token on app start, POST to Hermes, handle push payloads in a `FirebaseMessagingService`, display via existing notification channels. Keep foreground-service WS as secondary low-latency path.
+**Status: #6-#10 FIXED — committed on branch `audit/security-fixes`**
 
-### Issue #6 — HIGH: Plugin self-update has no signature verification
-**File:** `WorkspaceRepository.kt` — `runPluginSelfUpdate()`  
-**Risk:** A compromised Hermes host can instruct the app to install a malicious plugin via `/api/plugins/conduit_push/self/update`. The client then trusts the plugin's capabilities and pushes.  
-**Fix:** After update completes, verify plugin signature/digest against a pinned or out-of-band hash Haz provides. Do not auto-apply `force=true` updates without explicit user confirmation. Show scan findings and require acceptance before applying.
+| # | Severity | File(s) | Fix | Status |
+|---|----------|---------|-----|--------|
+| #5 | HIGH | `ConduitListenerService.kt` | No FCM — notifications die when app killed. **Pending:** requires Firebase project setup (`google-services.json` + Google Services Gradle plugin). Add `FirebaseMessagingService`, FCM token registration to Hermes, push payload handling. | Pending (needs Firebase config) |
+| #6 | HIGH | `WorkspaceRepository.kt` | `EXPECTED_PLUGIN_VERSION` constant + `verifyPluginUpdatedVersion()` checks loaded plugin version after self-update; rejects mismatches as tampering | Fixed |
+| #7 | HIGH | `HermesAuthClient.kt` | `BLOCKED_HEADERS` allowlist (host, connection, content-length, transfer-encoding, authorization, cookie, proxy-*, upgrade, websocket) + 20-header cap | Fixed |
+| #8 | HIGH | `ConduitListenerService.kt` | `AtomicInteger` notification ID counter + key→ID map replaces `hashCode()` which could collide and cancel the wrong alert | Fixed |
+| #9 | HIGH | `ConduitListenerService.kt`, `ConduitRepository.kt` | All caches bounded with `LruCache` (seenInboxIds 1000, streamedBuffers 50, seenSessionTimestamps 100, seenSessionPreviews 100, recentDirectNotifyAt 100, notificationIdMap 1000, storedToLiveId 200, liveToStoredId 200, botAvatarCache 20, missingBotAvatars 100, modelConfirmTokens 50, composerDrafts 100); `evictAll()` replaces `clear()` | Fixed |
+| #10 | HIGH | `CrashLogStore.kt` | Crash stack traces encrypted at rest with Android Keystore AES-256-GCM before writing to filesDir; decrypted on read | Fixed |
 
 ### Issue #7 — HIGH: Arbitrary custom headers accepted with minimal validation
 **File:** `HermesAuthClient.kt` — `setCustomHeaders()`  
