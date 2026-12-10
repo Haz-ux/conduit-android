@@ -61,9 +61,7 @@ Tracking file for GitHub issues. Each finding below maps to a GitHub issue to be
 **Fix:** Add `PickVisualMedia`/`OpenDocument`/camera capture via `AttachmentHelper.createCameraCaptureUri`. Feed into `ConduitRepository.sendMessage(..., attachments=)`. 16 MB cap + mime validation.
 
 ### Issue #13 — MEDIUM: No OAuth/OIDC or Cloudflare service-token flow
-**Files:** `HermesAuthClient.kt` (Open/Token/Password only); `PROTOCOL.md` marks `native_pkce` post-v1  
-**Risk:** Users with Google/OIDC or Cloudflare Access-protected dashboards cannot sign in.  
-**Fix:** Add WebView-based OAuth/OIDC login flow and optional Cloudflare service-token header injection behind a feature flag.
+**Status: FIXED** — `HermesAuthClient.kt`: `OAuthConfig` data class + `loginWithOAuth()` suspend function for authorization code exchange; `setCloudflareServiceToken()` injects `CF-Access-Client-Id` header on REST + WebSocket requests. WebView UI layer to be wired by Haz. (#13)
 
 ### Issue #14 — MEDIUM: Attachment handling trusts MIME/type only
 **Status: FIXED** — `AttachmentHelper.kt`: magic-byte file type verification added. Rejects PE/ELF/shell/zip/PDF executables and polyglots. Image MIME must match detected magic bytes. (#14)
@@ -72,9 +70,7 @@ Tracking file for GitHub issues. Each finding below maps to a GitHub issue to be
 **Status: FIXED** — `MediaExtractor.kt`: `unquotePath()` now returns nullable and rejects path traversal (`..`), absolute paths, null bytes, and Windows drive letters. Server-supplied `@image:`/`@file:`/`MEDIA:` paths are sanitized before use. (#15)
 
 ### Issue #16 — MEDIUM: Markdown link handling not restricted
-**File:** `MarkdownRenderer.kt` — `buildAnnotatedString`, `LinkAnnotation`, `LocalUriHandler`  
-**Risk:** Links from Hermes messages could trigger arbitrary intents or `custom-scheme://` URLs.  
-**Fix:** Restrict `LocalUriHandler` to `http`/`https` (and `conduit://pair` for pairing only). Show confirmation dialog before opening external URLs.
+**Status: FIXED** — `MarkdownRenderer.kt`: `isAllowedUrlScheme()` allows only `http`, `https`, `conduit://pair`; `isExternalHttpUrl()` triggers a confirmation dialog for external links; arbitrary schemes (`intent://`, `content://`, `file://`, custom) are blocked. (#16)
 
 ## Phase 4 — Hardening / Hygiene
 
