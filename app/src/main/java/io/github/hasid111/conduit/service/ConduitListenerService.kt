@@ -27,6 +27,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Opt-in Foreground Service that maintains a direct WebSocket listener to the user's
@@ -41,6 +42,15 @@ class ConduitListenerService : Service() {
     private val seenSessionTimestamps = ConcurrentHashMap<String, Long>()
     private val seenSessionPreviews = ConcurrentHashMap<String, String>()
     private val recentDirectNotifyAt = ConcurrentHashMap<String, Long>()
+    // Monotonic counter for notification IDs — replaces hashCode() which can
+    // collide between different session IDs / prompt IDs and cancel the wrong alert.
+    private val notificationIdCounter = AtomicInteger(0)
+    // Maps logical notification key -> assigned counter ID, so cancellations match.
+    private val notificationIdMap = ConcurrentHashMap<String, Int>()
+
+    private fun notificationIdFor(key: String): Int =
+        notificationIdMap.getOrPut(key) { notificationIdCounter.incrementAndGet() }
+
     @Volatile
     private var inboxSeeded = false
     @Volatile
@@ -91,7 +101,7 @@ class ConduitListenerService : Service() {
                     postAlertNotification(
                         channelId = ConduitApplication.CHANNEL_APPROVALS,
                         tag = "ask-${req.id}",
-                        notificationId = req.id.hashCode(),
+                        notificationId = notificationIdFor("ask-${req.id}"),
                         title = title,
                         body = body,
                     )
@@ -158,7 +168,7 @@ class ConduitListenerService : Service() {
             postAlertNotification(
                 channelId = ConduitApplication.CHANNEL_REPLIES,
                 tag = "turn-${s.id}",
-                notificationId = s.id.hashCode(),
+                notificationId = notificationIdFor("turn-${s.id}"),
                 title = "${s.title}$agentTag",
                 body = s.preview.ifBlank { "New message from Hermes" }.take(240),
             )
@@ -182,7 +192,7 @@ class ConduitListenerService : Service() {
                 postAlertNotification(
                     channelId = ConduitApplication.CHANNEL_REPLIES,
                     tag = "inbox-${item.sessionId}",
-                    notificationId = ("inbox-" + item.sessionId).hashCode(),
+                    notificationId = notificationIdFor("inbox-${item.sessionId}"),
                     title = "Inbox · ${item.jobName}$profTag",
                     body = item.preview.ifBlank { "Scheduled job delivery ready in Conduit." }.take(240),
                 )
@@ -204,7 +214,7 @@ class ConduitListenerService : Service() {
                 postAlertNotification(
                     channelId = ConduitApplication.CHANNEL_APPROVALS,
                     tag = "ask-$promptId",
-                    notificationId = promptId.hashCode(),
+                    notificationId = notificationIdFor("ask-$promptId"),
                     title = "Needs your OK",
                     body = desc,
                 )
@@ -217,7 +227,7 @@ class ConduitListenerService : Service() {
                 postAlertNotification(
                     channelId = ConduitApplication.CHANNEL_APPROVALS,
                     tag = "ask-$promptId",
-                    notificationId = promptId.hashCode(),
+                    notificationId = notificationIdFor("ask-$promptId"),
                     title = "Question from Hermes",
                     body = question,
                 )
@@ -225,12 +235,12 @@ class ConduitListenerService : Service() {
 
             "approval.settled", "clarify.settled" -> {
                 val promptId = event.payload["prompt_id"]?.jsonPrimitive?.contentOrNull ?: return
-                manager.cancel("ask-$promptId", promptId.hashCode())
+                manager.cancel("ask-$promptId", notificationIdFor("ask-$promptId"))
             }
 
             "request.cancel" -> {
                 val id = event.payload["id"]?.jsonPrimitive?.contentOrNull ?: return
-                manager.cancel("ask-$id", id.hashCode())
+                manager.cancel("ask-$id", notificationIdFor("ask-$id"))
             }
 
             "message.delta" -> {
@@ -261,7 +271,7 @@ class ConduitListenerService : Service() {
                 postAlertNotification(
                     channelId = ConduitApplication.CHANNEL_REPLIES,
                     tag = "turn-$sid",
-                    notificationId = sid.hashCode(),
+                    notificationId = notificationIdFor("turn-$sid"),
                     title = "Hermes replied",
                     body = text.ifBlank { "New reply ready in Conduit." }.take(240),
                 )

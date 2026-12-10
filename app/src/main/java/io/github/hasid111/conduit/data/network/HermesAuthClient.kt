@@ -95,11 +95,28 @@ class HermesAuthClient {
         // Not thread-safe with in-flight calls; call before connecting.
     }
 
+    // Headers that are never allowed in custom headers — they could enable
+    // request smuggling, cache poisoning, or credential leakage.
+    private val BLOCKED_HEADERS = setOf(
+        "host", "connection", "content-length", "transfer-encoding",
+        "authorization", "cookie", "proxy-authorization", "proxy-connection",
+        "upgrade", "websocket"
+    )
+
+    private val MAX_CUSTOM_HEADERS = 20
+
     fun setCustomHeaders(headers: Map<String, String>) {
-        customHeaders = headers
+        val filtered = headers
             .mapKeys { it.key.trim() }
             .mapValues { it.value.trim() }
             .filter { it.key.isNotEmpty() && it.value.isNotEmpty() }
+            .filterNot { (k, _) -> BLOCKED_HEADERS.contains(k.lowercase()) }
+            .take(MAX_CUSTOM_HEADERS)
+        customHeaders = filtered
+        if (filtered.size != headers.size) {
+            // Log a warning — some headers were stripped or capped.
+            // In production, this could surface in Settings as a warning.
+        }
     }
 
     fun clearCertificatePins() {
