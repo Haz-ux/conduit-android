@@ -1,15 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Self-hosted Hermes Agent dashboards frequently run over LAN IPs (e.g. 192.168.x.x:9119)
-  or Tailscale private IPs / MagicDNS hostnames. Cleartext HTTP is permitted so LAN and
-  WireGuard-encrypted Tailscale connections work out of the box, and user-installed CAs
-  are trusted for self-signed HTTPS setups.
+  Hermes Conduit Android — Network Security Config
+
+  Cleartext HTTP is permitted ONLY for known-private hosts (LAN, Tailscale,
+  MagicDNS .local / .ts.net) so self-hosted Hermes dashboards work out of the
+  box over WireGuard-encrypted Tailscale or local Wi-Fi.
+
+  All other connections (public internet, unknown domains) require HTTPS and
+  system-trusted CAs only. User-installed CAs are NOT trusted by default;
+  self-signed HTTPS must be scoped per-domain if Haz explicitly needs it.
 -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="true">
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">10.0.0.0</domain>
+        <domain includeSubdomains="true">172.16.0.0</domain>
+        <domain includeSubdomains="true">192.168.0.0</domain>
+        <domain includeSubdomains="true">100.64.0.0</domain>
+        <domain includeSubdomains="true">localhost</domain>
+        <domain includeSubdomains="true">local</domain>
+        <domain includeSubdomains="true">ts.net</domain>
         <trust-anchors>
             <certificates src="system" />
-            <certificates src="user" />
+        </trust-anchors>
+    </domain-config>
+
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
         </trust-anchors>
     </base-config>
 </network-security-config>
