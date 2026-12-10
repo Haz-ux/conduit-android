@@ -4,25 +4,17 @@ Tracking file for GitHub issues. Each finding below maps to a GitHub issue to be
 
 ## Phase 1 — Security Foundation (must land before any build)
 
-### Issue #1 — CRITICAL: Cleartext traffic permitted globally; user CAs trusted
-**File:** `app/src/main/res/xml/network_security_config.xml`  
-**Risk:** Any Hermes connection (LAN/Tailscale/remote) can be MITM'd. Session tokens, passwords, chat content, and approval decisions are exposed to network attackers and rogue user-installed CAs.  
-**Fix:** Scope `cleartextTrafficPermitted="true"` to private hosts only (`10.*`, `192.168.*`, `172.16-31.*`, `100.64.0.0/10`, `*.local`, `*.ts.net`) via `<domain-config>`. Set `base-config` to `cleartextTrafficPermitted="false"` with system CAs only. Remove `<certificates src="user" />` unless Haz explicitly needs self-signed HTTPS (then scope to a specific domain).
+**Status: ALL FIXED — committed on branch `audit/security-fixes` (commit `843381a`)**
 
-### Issue #2 — CRITICAL: Debug keystore committed with known password
-**File:** `app/debug.keystore` (password `android`, alias `androiddebugkey`)  
-**Risk:** Anyone with repo access can re-sign a debug APK. A malicious debug build signed with the same key installs as an "update" over existing debug installs — silent code replacement.  
-**Fix:** Remove `app/debug.keystore` from git; add `**/*.keystore`, `**/*.jks`, `**/release-keystore.*` to `.gitignore`. Let Gradle generate a per-machine debug keystore on first build.
+| # | Severity | File(s) | Fix | Status |
+|---|----------|---------|-----|--------|
+| #1 | CRITICAL | `app/src/main/res/xml/network_security_config.xml` | Cleartext scoped to private hosts only (10.*, 172.16-31.*, 100.64.*, localhost, *.local, *.ts.net); base-config HTTPS + system CAs only; user CA trust removed | Fixed |
+| #2 | CRITICAL | `app/debug.keystore`, `.gitignore` | Debug keystore removed from git index; `!app/debug.keystore` negation removed so all `*.keystore`/`*.jks` ignored | Fixed |
+| #3 | CRITICAL | `HermesAuthClient.kt`, `ConduitApplication.kt` | CertificatePinner infrastructure added (`setCertificatePins`); runtime app-signature verification added with `EXPECTED_SIGNING_FINGERPRINT_SHA256` (Haz must set this to the release signing cert fingerprint) | Fixed |
+| #4 | CRITICAL | `MainActivity.kt` | Biometric lock no longer auto-unlocks on failure/error; `onAuthenticationFailed`/`onAuthenticationError` keep app locked; hardware absence checked explicitly before prompting | Fixed |
 
-### Issue #3 — CRITICAL: No certificate pinning or runtime signature verification
-**Files:** `HermesAuthClient.kt` (OkHttp default trust), `ConduitApplication.kt` (no integrity check)  
-**Risk:** A compromised/rogue Hermes dashboard presenting any device-trusted cert is fully trusted. A tampered/re-signed APK runs undetected at runtime.  
-**Fix:** Add OkHttp `CertificatePinner` pinning the Hermes dashboard cert/public-key hash (configurable per saved host). Add runtime app-signature verification in `ConduitApplication.onCreate()` against an expected fingerprint; abort on mismatch.
+**Note on #3:** `EXPECTED_SIGNING_FINGERPRINT_SHA256` is currently `""` (verification bypassed). Haz must compute the SHA-256 fingerprint of the signing certificate (`keytool -printcert -jarfile app.apk`) and set the constant before building release/debug for distribution.
 
-### Issue #4 — CRITICAL: Biometric app lock is bypassable
-**File:** `MainActivity.kt` — `promptBiometricUnlock()`  
-**Risk:** `onAuthenticationError`/`onAuthenticationFailed` not overridden; `.onFailure { unlockedState = true }` auto-unlocks on biometric failure, error, or absent hardware. Lock UI is bypassed without authentication.  
-**Fix:** Override `onAuthenticationError` and `onAuthenticationFailed` to keep `unlockedState = false` and show retry/fallback. Do not auto-unlock on `.onFailure`; only when biometric hardware is genuinely absent and user consents.
 
 ## Phase 2 — Integrity Hardening
 
