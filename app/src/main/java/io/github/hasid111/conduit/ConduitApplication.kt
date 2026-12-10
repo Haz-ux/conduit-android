@@ -75,14 +75,14 @@ class ConduitApplication : Application() {
         const val CHANNEL_REPLIES = "conduit_replies_v2"
 
         /**
-         * Expected SHA-256 fingerprint of the app's signing certificate.
+         * Expected SHA-512 fingerprint of the app's signing certificate.
          * Haz must set this to the fingerprint of the certificate used to sign
          * release/debug builds. Compute with:
-         *   keytool -printcert -jarfile app-release.apk | grep SHA256
+         *   keytool -printcert -jarfile app-release.apk | grep SHA-512
          * If left empty, signature verification is bypassed (not recommended for
          * production builds).
          */
-        const val EXPECTED_SIGNING_FINGERPRINT_SHA256 = ""
+        const val EXPECTED_SIGNING_FINGERPRINT_SHA512 = ""
     }
 
     /**
@@ -91,7 +91,7 @@ class ConduitApplication : Application() {
      * a tampered or re-signed APK from running.
      */
     private fun verifyAppSignatureOrExit() {
-        val expected = EXPECTED_SIGNING_FINGERPRINT_SHA256.takeIf { it.isNotBlank() }
+        val expected = EXPECTED_SIGNING_FINGERPRINT_SHA512.takeIf { it.isNotBlank() }
         if (expected == null) return // Verification not configured; skip.
 
         val packageName = packageName
@@ -107,7 +107,7 @@ class ConduitApplication : Application() {
         }
 
         val actualFingerprints = signatures.map { sig ->
-            val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+            val digest = MessageDigest.getInstance("SHA-512").digest(sig.toByteArray())
             Base64.encodeToString(digest, Base64.NO_WRAP)
         }.toSet()
 

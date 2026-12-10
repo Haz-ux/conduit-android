@@ -10,7 +10,7 @@ plugins {
 
 android {
     namespace = "io.github.hasid111.conduit"
-    compileSdk = 36
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "io.github.hasid111.conduit"

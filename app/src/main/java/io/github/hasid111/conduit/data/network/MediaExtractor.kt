@@ -22,7 +22,10 @@ object MediaExtractor {
     private val MEDIA_LINE_REGEX = Regex("""^\s*MEDIA:(.+?)\s*$""")
     private val MEDIA_LINK_REGEX = Regex("""!\[[^\]]*]\(MEDIA:([^)]+)\)""")
     private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic")
-    private val SNIPPET_HIGHLIGHT_REGEX = Regex(""">>>(.*?)<<<""")
+    private val SNIPPET_HIGHLIGHT_REGEX = Regex(">>> (.*?) <<<")
+
+    private val PATH_TRAVERSAL_REGEX = Regex("(\\.\\.|/|\\\\)")
+    private val NULL_BYTE_REGEX = Regex("\\p{Cc}")
 
     fun extract(rawText: String): ExtractedMedia {
         if (rawText.isBlank()) return ExtractedMedia("", emptyList(), emptyList())
@@ -35,26 +38,27 @@ object MediaExtractor {
             val trimmed = line.trim()
             val imgMatch = LEADING_IMAGE_REGEX.matchEntire(trimmed)
             if (imgMatch != null) {
-                images += unquotePath(imgMatch.groupValues[1])
+                unquotePath(imgMatch.groupValues[1])?.let { images += it }
                 continue
             }
             val fileMatch = LEADING_FILE_REGEX.matchEntire(trimmed)
             if (fileMatch != null) {
-                val p = unquotePath(fileMatch.groupValues[1])
+                val p = unquotePath(fileMatch.groupValues[1]) ?: continue
                 if (isImagePath(p)) images += p else files += p
                 continue
             }
             val mediaLine = MEDIA_LINE_REGEX.matchEntire(line)
             if (mediaLine != null) {
-                val p = unquotePath(mediaLine.groupValues[1])
+                val p = unquotePath(mediaLine.groupValues[1]) ?: continue
                 if (isImagePath(p)) images += p else files += p
                 continue
             }
 
             var cleanedLine = line
             MEDIA_LINK_REGEX.findAll(line).forEach { match ->
-                val p = unquotePath(match.groupValues[1])
-                if (isImagePath(p)) images += p else files += p
+                unquotePath(match.groupValues[1])?.let { p ->
+                    if (isImagePath(p)) images += p else files += p
+                }
             }
             cleanedLine = MEDIA_LINK_REGEX.replace(cleanedLine, "")
             keptLines += cleanedLine
@@ -89,14 +93,21 @@ object MediaExtractor {
         return ext in IMAGE_EXTENSIONS
     }
 
-    private fun unquotePath(raw: String): String {
+    private fun unquotePath(raw: String): String? {
         val trimmed = raw.trim()
-        return if ((trimmed.startsWith("\"") && trimmed.endsWith("\"")) ||
+        val unquoted = if ((trimmed.startsWith("\"") && trimmed.endsWith("\"")) ||
             (trimmed.startsWith("'") && trimmed.endsWith("'"))
         ) {
             trimmed.substring(1, trimmed.length - 1)
         } else {
             trimmed
         }
+        // Reject path traversal, absolute paths, null bytes, and Windows drive letters.
+        if (unquoted.isBlank()) return null
+        if (PATH_TRAVERSAL_REGEX.containsMatchIn(unquoted)) return null
+        if (NULL_BYTE_REGEX.containsMatchIn(unquoted)) return null
+        if (unquoted.startsWith("/") || unquoted.startsWith("\\")) return null
+        if (unquoted.matches(Regex("^[a-zA-Z]:[/\\\\]"))) return null
+        return unquoted
     }
 }
