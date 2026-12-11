@@ -1681,7 +1681,8 @@ class ConduitRepository(
     }
 
     private suspend fun registerFcmTokenIfStored() {
-        val fcmToken = credentialStore.preferences.first { it.fcmToken != null }.fcmToken ?: return
+        val prefs = credentialStore.preferences.first()
+        val fcmToken = prefs.fcmToken ?: return
         try {
             val json = buildJsonObject {
                 put("fcm_token", fcmToken)

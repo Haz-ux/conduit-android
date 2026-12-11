@@ -351,7 +351,7 @@ fun ConnectionScreen(
                                     redirectUri = oauthRedirectUri,
                                     scopes = oauthScopes.split(" ").filter { it.isNotEmpty() },
                                 )
-                                val intent = Intent(context, Class.forName("io.github.hasid111.conduit.ui.screens.OAuthWebViewActivity") as Class<*>).apply {
+                                val intent = Intent(context, OAuthWebViewActivity::class.java).apply {
                                     putExtra("oauth_config", config)
                                 }
                                 oauthResultLauncher.launch(intent)

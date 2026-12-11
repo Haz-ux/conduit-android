@@ -157,9 +157,6 @@ class SecureCredentialStore(private val context: Context) {
                 prefs[KEY_OAUTH_SCOPES] = oauth.scopes.joinToString(" ")
             }
 
-            // Cloudflare service token (cleared unless set separately via saveCloudflareServiceToken)
-            prefs.remove(KEY_CLOUDFLARE_SERVICE_TOKEN)
-
             val existing = decodeSavedHosts(prefs[KEY_SAVED_HOSTS]).toMutableList()
             val idx = existing.indexOfFirst { it.baseUrl.equals(config.baseUrl, ignoreCase = true) }
             val resolvedLabel = label?.takeIf { it.isNotBlank() }

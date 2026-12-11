@@ -7,8 +7,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.OAuthConfig
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -23,6 +24,9 @@ class OAuthWebViewActivity : Activity() {
 
     private lateinit var config: OAuthConfig
 
+    /** Job for the in-flight OAuth token exchange, cancelled on destroy. */
+    private var exchangeJob: Job? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -34,27 +38,36 @@ class OAuthWebViewActivity : Activity() {
             settings.domStorageEnabled = true
 
             webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-                if (url.startsWith(config.redirectUri)) {
-                    val code = extractAuthCode(url, config.redirectUri)
-                    if (code.isNotBlank()) {
-                        // Launch coroutine to exchange code on IO dispatcher
-                        kotlinx.coroutines.GlobalScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            exchangeCode(code)
+                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                    if (url.startsWith(config.redirectUri)) {
+                        val code = extractAuthCode(url, config.redirectUri)
+                        if (code.isNotBlank()) {
+                            // Track the Job so it can be cancelled if the Activity is destroyed.
+                            exchangeJob = CoroutineScope(Dispatchers.IO).launch {
+                                exchangeCode(code)
+                            }
+                        } else {
+                            setResultAndFinish(Activity.RESULT_CANCELED, "No authorization code in redirect URI")
                         }
-                    } else {
-                        setResultAndFinish(Activity.RESULT_CANCELED, "No authorization code in redirect URI")
+                        return true
                     }
-                    return true
+                    return false
                 }
-                return false
-            }
+
+                override fun onReceivedError(view: WebView, requestCode: Int, description: String, failingUrl: String) {
+                    setResultAndFinish(Activity.RESULT_CANCELED, "WebView error ($failingUrl): $description")
+                }
             }
 
             loadUrl(buildAuthorizationUrl(config))
         }
 
         setContentView(webView)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        exchangeJob?.cancel()
     }
 
     private suspend fun exchangeCode(code: String) = withContext(Dispatchers.IO) {

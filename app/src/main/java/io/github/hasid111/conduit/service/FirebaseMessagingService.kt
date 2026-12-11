@@ -10,6 +10,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import io.github.hasid111.conduit.data.local.SecureCredentialStore
+import io.github.hasid111.conduit.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -89,7 +90,7 @@ class ConduitFirebaseMessagingService : FirebaseMessagingService() {
             manager.createNotificationChannel(chan)
         }
 
-        val intent = Intent(context, javaClass)
+        val intent = Intent(context, MainActivity::class.java)
         clickAction?.let { intent.action = it }
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
 
