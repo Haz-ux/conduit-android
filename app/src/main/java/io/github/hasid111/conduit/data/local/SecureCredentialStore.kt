@@ -15,6 +15,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import io.github.hasid111.conduit.data.network.ConduitJson
 import io.github.hasid111.conduit.data.network.HermesAuthMode
 import io.github.hasid111.conduit.data.network.HermesConnectionConfig
+import io.github.hasid111.conduit.data.network.OAuthConfig
 import io.github.hasid111.conduit.ui.theme.ConduitAccentPreset
 import io.github.hasid111.conduit.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -67,6 +68,12 @@ data class ConduitPreferences(
     val authMode: HermesAuthMode = HermesAuthMode.Open,
     val username: String? = null,
     val fcmToken: String? = null,
+    val oauthClientId: String? = null,
+    val oauthAuthorizationUrl: String? = null,
+    val oauthTokenUrl: String? = null,
+    val oauthRedirectUri: String? = null,
+    val oauthScopes: String? = null,
+    val cloudflareServiceToken: String? = null,
     val backgroundListenerEnabled: Boolean = false,
     val notifyInboxDeliveries: Boolean = true,
     val appLockEnabled: Boolean = false,
@@ -98,6 +105,12 @@ class SecureCredentialStore(private val context: Context) {
             authMode = HermesAuthMode.fromWire(prefs[KEY_AUTH_MODE]),
             username = prefs[KEY_USERNAME],
             fcmToken = prefs[KEY_FCM_TOKEN],
+            oauthClientId = prefs[KEY_OAUTH_CLIENT_ID],
+            oauthAuthorizationUrl = prefs[KEY_OAUTH_AUTHORIZATION_URL],
+            oauthTokenUrl = prefs[KEY_OAUTH_TOKEN_URL],
+            oauthRedirectUri = prefs[KEY_OAUTH_REDIRECT_URI],
+            oauthScopes = prefs[KEY_OAUTH_SCOPES],
+            cloudflareServiceToken = prefs[KEY_CLOUDFLARE_SERVICE_TOKEN],
             backgroundListenerEnabled = prefs[KEY_BG_LISTENER] ?: false,
             notifyInboxDeliveries = prefs[KEY_NOTIFY_INBOX] ?: true,
             appLockEnabled = prefs[KEY_APP_LOCK] ?: false,
@@ -135,6 +148,18 @@ class SecureCredentialStore(private val context: Context) {
             if (encToken == null) prefs.remove(KEY_ENC_TOKEN) else prefs[KEY_ENC_TOKEN] = encToken
             if (encPass == null) prefs.remove(KEY_ENC_PASSWORD) else prefs[KEY_ENC_PASSWORD] = encPass
 
+            // OAuth config (stored as plain text — not secrets)
+            config.oauthConfig?.let { oauth ->
+                prefs[KEY_OAUTH_CLIENT_ID] = oauth.clientId
+                prefs[KEY_OAUTH_AUTHORIZATION_URL] = oauth.authorizationUrl
+                prefs[KEY_OAUTH_TOKEN_URL] = oauth.tokenUrl
+                prefs[KEY_OAUTH_REDIRECT_URI] = oauth.redirectUri
+                prefs[KEY_OAUTH_SCOPES] = oauth.scopes.joinToString(" ")
+            }
+
+            // Cloudflare service token (cleared unless set separately via saveCloudflareServiceToken)
+            prefs.remove(KEY_CLOUDFLARE_SERVICE_TOKEN)
+
             val existing = decodeSavedHosts(prefs[KEY_SAVED_HOSTS]).toMutableList()
             val idx = existing.indexOfFirst { it.baseUrl.equals(config.baseUrl, ignoreCase = true) }
             val resolvedLabel = label?.takeIf { it.isNotBlank() }
@@ -159,6 +184,28 @@ class SecureCredentialStore(private val context: Context) {
     suspend fun saveFcmToken(token: String) {
         dataStore.edit { prefs ->
             prefs[KEY_FCM_TOKEN] = token
+        }
+    }
+
+    suspend fun saveOAuthConfig(
+        clientId: String?,
+        authorizationUrl: String?,
+        tokenUrl: String?,
+        redirectUri: String?,
+        scopes: String?,
+    ) {
+        dataStore.edit { prefs ->
+            clientId?.let { prefs[KEY_OAUTH_CLIENT_ID] = it } ?: prefs.remove(KEY_OAUTH_CLIENT_ID)
+            authorizationUrl?.let { prefs[KEY_OAUTH_AUTHORIZATION_URL] = it } ?: prefs.remove(KEY_OAUTH_AUTHORIZATION_URL)
+            tokenUrl?.let { prefs[KEY_OAUTH_TOKEN_URL] = it } ?: prefs.remove(KEY_OAUTH_TOKEN_URL)
+            redirectUri?.let { prefs[KEY_OAUTH_REDIRECT_URI] = it } ?: prefs.remove(KEY_OAUTH_REDIRECT_URI)
+            scopes?.let { prefs[KEY_OAUTH_SCOPES] = it } ?: prefs.remove(KEY_OAUTH_SCOPES)
+        }
+    }
+
+    suspend fun saveCloudflareServiceToken(token: String?) {
+        dataStore.edit { prefs ->
+            token?.let { prefs[KEY_CLOUDFLARE_SERVICE_TOKEN] = it } ?: prefs.remove(KEY_CLOUDFLARE_SERVICE_TOKEN)
         }
     }
 
@@ -222,6 +269,15 @@ class SecureCredentialStore(private val context: Context) {
             token = prefs[KEY_ENC_TOKEN]?.let { decrypt(it) },
             username = prefs[KEY_USERNAME],
             password = prefs[KEY_ENC_PASSWORD]?.let { decrypt(it) },
+            oauthConfig = prefs[KEY_OAUTH_AUTHORIZATION_URL]?.let {
+                OAuthConfig(
+                    authorizationUrl = it,
+                    tokenUrl = prefs[KEY_OAUTH_TOKEN_URL] ?: "",
+                    clientId = prefs[KEY_OAUTH_CLIENT_ID] ?: "",
+                    redirectUri = prefs[KEY_OAUTH_REDIRECT_URI] ?: "",
+                    scopes = (prefs[KEY_OAUTH_SCOPES] ?: "").split(" ").filter { it.isNotEmpty() },
+                )
+            },
         )
     }
 
@@ -388,5 +444,11 @@ class SecureCredentialStore(private val context: Context) {
         private val KEY_PROJECT_FOLDERS = stringPreferencesKey("project_folders_json")
         private val KEY_SESSION_PROJECTS = stringPreferencesKey("session_projects_json")
         private val KEY_FCM_TOKEN = stringPreferencesKey("fcm_token")
+        private val KEY_OAUTH_CLIENT_ID = stringPreferencesKey("oauth_client_id")
+        private val KEY_OAUTH_AUTHORIZATION_URL = stringPreferencesKey("oauth_authorization_url")
+        private val KEY_OAUTH_TOKEN_URL = stringPreferencesKey("oauth_token_url")
+        private val KEY_OAUTH_REDIRECT_URI = stringPreferencesKey("oauth_redirect_uri")
+        private val KEY_OAUTH_SCOPES = stringPreferencesKey("oauth_scopes")
+        private val KEY_CLOUDFLARE_SERVICE_TOKEN = stringPreferencesKey("cloudflare_service_token")
     }
 }

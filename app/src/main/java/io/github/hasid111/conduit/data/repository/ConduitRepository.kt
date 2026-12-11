@@ -229,6 +229,14 @@ class ConduitRepository(
         }
         activeBaseUrl = config.baseUrl
         authClient.setCustomHeaders(customHeaders)
+
+        // Apply Cloudflare service token if configured (for Cloudflare Access-protected dashboards)
+        val prefs = credentialStore.preferences.first()
+        val cfToken = prefs.cloudflareServiceToken
+        if (cfToken?.isNotBlank() == true) {
+            authClient.setCloudflareServiceToken(cfToken)
+        }
+
         credentialStore.saveConnection(config, label = label, customHeaders = customHeaders)
         gatewayClient.connect(config)
         registerFcmTokenIfStored()

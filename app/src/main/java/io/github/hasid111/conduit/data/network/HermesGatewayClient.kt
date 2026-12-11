@@ -51,6 +51,7 @@ data class HermesConnectionConfig(
     val token: String? = null,
     val username: String? = null,
     val password: String? = null,
+    val oauthConfig: OAuthConfig? = null,
 )
 
 /**
@@ -197,6 +198,13 @@ class HermesGatewayClient(
                     )
                     val ticket = authClient.mintWsTicket(config.baseUrl)
                     HermesUrlNormalizer.buildWebSocketUrl(config.baseUrl, ticket = ticket)
+                }
+
+                HermesAuthMode.OAuth -> {
+                    // OAuth: session token was set by loginWithOAuth() during the WebView flow
+                    val token = config.token.orEmpty()
+                    authClient.setSessionToken(token)
+                    HermesUrlNormalizer.buildWebSocketUrl(config.baseUrl, token = token)
                 }
             }
 

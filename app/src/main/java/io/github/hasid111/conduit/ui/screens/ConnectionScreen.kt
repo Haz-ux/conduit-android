@@ -1,5 +1,10 @@
 package io.github.hasid111.conduit.ui.screens
 
+import android.app.Activity
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -38,15 +43,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.HermesAuthMode
 import io.github.hasid111.conduit.data.network.HermesConnectionConfig
 import io.github.hasid111.conduit.data.network.HermesProbeResult
 import io.github.hasid111.conduit.data.network.HermesUrlNormalizer
+import io.github.hasid111.conduit.data.network.OAuthConfig
 import io.github.hasid111.conduit.data.repository.ConduitRepository
 import io.github.hasid111.conduit.ui.components.LivingCanvas
 import io.github.hasid111.conduit.ui.theme.ConduitRadii
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ConnectionScreen(
@@ -54,6 +64,7 @@ fun ConnectionScreen(
 ) {
     val palette = LocalConduitPalette.current
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     var rawUrl by remember { mutableStateOf("") }
     var probeResult by remember { mutableStateOf<HermesProbeResult?>(null) }
@@ -63,6 +74,58 @@ fun ConnectionScreen(
     var sessionToken by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var oauthAuthUrl by remember { mutableStateOf("") }
+    var oauthTokenUrl by remember { mutableStateOf("") }
+    var oauthClientId by remember { mutableStateOf("") }
+    var oauthRedirectUri by remember { mutableStateOf("") }
+    var oauthScopes by remember { mutableStateOf("") }
+
+    val oauthResultLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val authCode = result.data?.getStringExtra("auth_code") ?: ""
+            val accessToken = result.data?.getStringExtra("access_token") ?: ""
+            if (authCode.isNotBlank()) {
+                isBusy = true
+                scope.launch {
+                    try {
+                        val config = OAuthConfig(
+                            authorizationUrl = oauthAuthUrl,
+                            tokenUrl = oauthTokenUrl,
+                            clientId = oauthClientId,
+                            redirectUri = oauthRedirectUri,
+                            scopes = oauthScopes.split(" ").filter { it.isNotEmpty() },
+                        )
+                        val token = withContext(Dispatchers.IO) {
+                            HermesAuthClient().loginWithOAuth(config, authCode)
+                        }
+                        isBusy = false
+                        val normalized = HermesUrlNormalizer.normalizeBaseUrl(rawUrl)
+                        runCatching {
+                            repository.connectAndSave(
+                                HermesConnectionConfig(
+                                    baseUrl = normalized,
+                                    authMode = HermesAuthMode.OAuth,
+                                    token = token.takeIf { it.isNotBlank() } ?: accessToken.takeIf { it.isNotBlank() },
+                                    oauthConfig = config,
+                                )
+                            )
+                        }.onFailure { err ->
+                            errorMessage = err.message ?: "Failed to connect after OAuth."
+                            isBusy = false
+                        }
+                    } catch (e: Exception) {
+                        isBusy = false
+                        errorMessage = e.message ?: "OAuth login failed"
+                    }
+                }
+            }
+        } else {
+            errorMessage = "OAuth flow was cancelled"
+            isBusy = false
+        }
+    }
 
     LivingCanvas {
         Box(
@@ -163,6 +226,7 @@ fun ConnectionScreen(
                                         HermesAuthMode.Open -> "No Auth"
                                         HermesAuthMode.Password -> "Password"
                                         HermesAuthMode.Token -> "Token"
+                                        HermesAuthMode.OAuth -> "OAuth / OIDC"
                                     }
                                 )
                             },
@@ -208,6 +272,59 @@ fun ConnectionScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+
+                    HermesAuthMode.OAuth -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "OAuth / OIDC Configuration",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary,
+                            )
+                            OutlinedTextField(
+                                value = oauthAuthUrl,
+                                onValueChange = { oauthAuthUrl = it },
+                                label = { Text("Authorization URL") },
+                                placeholder = { Text("https://accounts.google.com/o/oauth2/v2/auth") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = oauthTokenUrl,
+                                onValueChange = { oauthTokenUrl = it },
+                                label = { Text("Token URL") },
+                                placeholder = { Text("https://oauth2.googleapis.com/token") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = oauthClientId,
+                                onValueChange = { oauthClientId = it },
+                                label = { Text("Client ID") },
+                                placeholder = { Text("your-client-id") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = oauthRedirectUri,
+                                onValueChange = { oauthRedirectUri = it },
+                                label = { Text("Redirect URI") },
+                                placeholder = { Text("com.hasid111.conduit://oauth/callback") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = oauthScopes,
+                                onValueChange = { oauthScopes = it },
+                                label = { Text("Scopes (space-separated)") },
+                                placeholder = { Text("openid email profile") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
 
                 errorMessage?.let { msg ->
@@ -225,21 +342,37 @@ fun ConnectionScreen(
                         scope.launch {
                             isBusy = true
                             errorMessage = null
-                            runCatching {
-                                val normalized = HermesUrlNormalizer.normalizeBaseUrl(rawUrl)
-                                repository.connectAndSave(
-                                    HermesConnectionConfig(
-                                        baseUrl = normalized,
-                                        authMode = selectedMode,
-                                        token = sessionToken.takeIf { selectedMode == HermesAuthMode.Token },
-                                        username = username.takeIf { selectedMode == HermesAuthMode.Password },
-                                        password = password.takeIf { selectedMode == HermesAuthMode.Password },
-                                    )
+                            if (selectedMode == HermesAuthMode.OAuth) {
+                                // Launch OAuth WebView activity for the OAuth dance
+                                val config = OAuthConfig(
+                                    authorizationUrl = oauthAuthUrl,
+                                    tokenUrl = oauthTokenUrl,
+                                    clientId = oauthClientId,
+                                    redirectUri = oauthRedirectUri,
+                                    scopes = oauthScopes.split(" ").filter { it.isNotEmpty() },
                                 )
-                            }.onFailure { err ->
-                                errorMessage = err.message ?: "Failed to connect to Hermes."
+                                val intent = Intent(context, Class.forName("io.github.hasid111.conduit.ui.screens.OAuthWebViewActivity") as Class<*>).apply {
+                                    putExtra("oauth_config", config)
+                                }
+                                oauthResultLauncher.launch(intent)
+                                isBusy = false
+                            } else {
+                                runCatching {
+                                    val normalized = HermesUrlNormalizer.normalizeBaseUrl(rawUrl)
+                                    repository.connectAndSave(
+                                        HermesConnectionConfig(
+                                            baseUrl = normalized,
+                                            authMode = selectedMode,
+                                            token = sessionToken.takeIf { selectedMode == HermesAuthMode.Token },
+                                            username = username.takeIf { selectedMode == HermesAuthMode.Password },
+                                            password = password.takeIf { selectedMode == HermesAuthMode.Password },
+                                        )
+                                    )
+                                }.onFailure { err ->
+                                    errorMessage = err.message ?: "Failed to connect to Hermes."
+                                }
+                                isBusy = false
                             }
-                            isBusy = false
                         }
                     },
                     enabled = rawUrl.isNotBlank() && !isBusy,
@@ -257,6 +390,8 @@ fun ConnectionScreen(
                             strokeWidth = 2.dp,
                             color = palette.bubbleInk,
                         )
+                    } else if (selectedMode == HermesAuthMode.OAuth) {
+                        Text("Sign in with OAuth")
                     } else {
                         Text("Connect")
                     }

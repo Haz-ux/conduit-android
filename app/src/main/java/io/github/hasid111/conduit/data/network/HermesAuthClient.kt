@@ -151,22 +151,6 @@ class HermesAuthClient {
 
     // ── OAuth / OIDC support ──────────────────────────────────────────────
 
-    data class OAuthConfig(
-        val authorizationUrl: String,
-        val tokenUrl: String,
-        val clientId: String,
-        val redirectUri: String,
-        val scopes: List<String> = emptyList(),
-    )
-
-    data class OAuthTokenResponse(
-        val access_token: String,
-        val token_type: String = "Bearer",
-        val expires_in: Int? = null,
-        val refresh_token: String? = null,
-        val id_token: String? = null,
-    )
-
     /**
      * Exchanges an OAuth authorization code for an access token at the token endpoint.
      * The caller is responsible for obtaining the authorization code (e.g. via a

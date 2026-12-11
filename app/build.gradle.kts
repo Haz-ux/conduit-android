@@ -112,6 +112,7 @@ dependencies {
     implementation(libs.androidx.compose.adaptive)
     implementation(libs.androidx.compose.adaptive.layout)
     implementation(libs.androidx.compose.adaptive.navigation)
+    implementation(libs.webkit)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

@@ -17,6 +17,7 @@ enum class HermesAuthMode(val wireName: String) {
     Open("open"),
     Token("token"),
     Password("password"),
+    OAuth("oauth"),
     ;
 
     companion object {
@@ -36,6 +37,26 @@ data class AuthProviderInfo(
 data class AuthProvidersResponse(
     @SerialName("auth_flows") val authFlows: List<String> = emptyList(),
     val providers: List<AuthProviderInfo> = emptyList(),
+)
+
+// ── OAuth / OIDC support ──────────────────────────────────────────────
+
+@Serializable
+data class OAuthConfig(
+    val authorizationUrl: String,
+    val tokenUrl: String,
+    val clientId: String,
+    val redirectUri: String,
+    val scopes: List<String> = emptyList(),
+) : java.io.Serializable
+
+@Serializable
+data class OAuthTokenResponse(
+    val access_token: String,
+    val token_type: String = "Bearer",
+    val expires_in: Int? = null,
+    val refresh_token: String? = null,
+    val id_token: String? = null,
 )
 
 @Serializable
