@@ -82,7 +82,7 @@ class ConduitApplication : Application() {
          * If left empty, signature verification is bypassed (not recommended for
          * production builds).
          */
-        const val EXPECTED_SIGNING_FINGERPRINT_SHA512 = ""
+        const val EXPECTED_SIGNING_FINGERPRINT_SHA512 = "BpAr2woBDZ1kSS2GVj24jIY2oo1w/9zjaj13EQaCvkY/+vs/VtM0hCgz8InKa/2WKUN7fBtf2R+ZmTcJCOnOSg=="
     }
 
     /**
