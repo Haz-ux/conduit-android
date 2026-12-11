@@ -292,6 +292,9 @@ class ConduitRepository(
     suspend fun setLiveVoiceBackendPref(pref: String) =
         credentialStore.setLiveVoiceBackendPref(pref)
 
+    suspend fun saveCloudflareServiceToken(token: String?) =
+        credentialStore.saveCloudflareServiceToken(token)
+
     suspend fun createProjectFolder(name: String, icon: String = "📁", hostPath: String? = null) =
         credentialStore.createProjectFolder(name, icon, hostPath)
 

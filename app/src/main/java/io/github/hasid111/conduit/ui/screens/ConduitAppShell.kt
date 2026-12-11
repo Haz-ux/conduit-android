@@ -508,6 +508,9 @@ fun ConduitAppShell(
                                 onSelectLiveVoiceBackend = { backend ->
                                     scope.launch { runCatching { repository.setLiveVoiceBackendPref(backend) } }
                                 },
+                                onSaveCloudflareServiceToken = { token ->
+                                    scope.launch { runCatching { repository.saveCloudflareServiceToken(token) } }
+                                },
                                 onReconnectNow = {
                                     scope.launch { runCatching { repository.reconnectFromSaved() } }
                                 },

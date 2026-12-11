@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +66,7 @@ import io.github.hasid111.conduit.ui.theme.ConduitAccentPreset
 import io.github.hasid111.conduit.ui.theme.ConduitRadii
 import io.github.hasid111.conduit.ui.theme.LocalConduitPalette
 import io.github.hasid111.conduit.ui.theme.ThemeMode
+import kotlinx.coroutines.launch
 
 private val TEXT_SCALE_OPTIONS = listOf(
     0.85f to "Compact",
@@ -91,9 +93,10 @@ fun SettingsPane(
     onSelectAccentPreset: (ConduitAccentPreset) -> Unit,
     onSelectChatTextScale: (Float) -> Unit,
     onToggleAutoExpandThinking: (Boolean) -> Unit,
-    onToggleAutoExpandTools: (Boolean) -> Unit,
+    onToggleAutoExpandTools: (Boolean) -> Unit = {},
     onSelectReadAloudSpeed: (Float) -> Unit = {},
     onSelectLiveVoiceBackend: (String) -> Unit = {},
+    onSaveCloudflareServiceToken: (String?) -> Unit = {},
     onReconnectNow: () -> Unit,
     onSwitchHost: (SavedHostProfile) -> Unit = {},
     onAddHost: (config: HermesConnectionConfig, label: String, headers: Map<String, String>) -> Unit = { _, _, _ -> },
@@ -106,6 +109,7 @@ fun SettingsPane(
 ) {
     val palette = LocalConduitPalette.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -248,6 +252,29 @@ fun SettingsPane(
             ) {
                 Text("Send Test Notification")
             }
+        }
+
+        // 2b. Cloudflare Access Service Token
+        SettingsCard(title = "Cloudflare Access") {
+            var cfToken by remember {
+                mutableStateOf(preferences.cloudflareServiceToken.orEmpty())
+            }
+            OutlinedTextField(
+                value = cfToken,
+                onValueChange = { new ->
+                    cfToken = new
+                    scope.launch { onSaveCloudflareServiceToken(new.takeIf { it.isNotBlank() }) }
+                },
+                label = { Text("Service Token") },
+                placeholder = { Text("Enter Cloudflare service token (plain text)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "Applied as CF-Access-Client-Id header on all outbound Hermes connections.",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textTertiary,
+            )
         }
 
         // 3. Appearance & Typography
