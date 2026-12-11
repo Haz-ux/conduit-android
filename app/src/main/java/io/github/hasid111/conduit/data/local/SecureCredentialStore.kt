@@ -115,7 +115,7 @@ class SecureCredentialStore(private val context: Context) {
             oauthTokenUrl = prefs[KEY_OAUTH_TOKEN_URL],
             oauthRedirectUri = prefs[KEY_OAUTH_REDIRECT_URI],
             oauthScopes = prefs[KEY_OAUTH_SCOPES],
-            cloudflareServiceToken = prefs[KEY_CLOUDFLARE_SERVICE_TOKEN],
+            cloudflareServiceToken = prefs[KEY_CLOUDFLARE_SERVICE_TOKEN]?.let { decrypt(it) },
             backgroundListenerEnabled = prefs[KEY_BG_LISTENER] ?: false,
             notifyInboxDeliveries = prefs[KEY_NOTIFY_INBOX] ?: true,
             appLockEnabled = prefs[KEY_APP_LOCK] ?: false,
@@ -204,7 +204,9 @@ class SecureCredentialStore(private val context: Context) {
 
     suspend fun saveCloudflareServiceToken(token: String?) {
         dataStore.edit { prefs ->
-            token?.let { prefs[KEY_CLOUDFLARE_SERVICE_TOKEN] = it } ?: prefs.remove(KEY_CLOUDFLARE_SERVICE_TOKEN)
+            token?.let { encrypted ->
+                prefs[KEY_CLOUDFLARE_SERVICE_TOKEN] = encrypt(encrypted)
+            } ?: prefs.remove(KEY_CLOUDFLARE_SERVICE_TOKEN)
         }
     }
 

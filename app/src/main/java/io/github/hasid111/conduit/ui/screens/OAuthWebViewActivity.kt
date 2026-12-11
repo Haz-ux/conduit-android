@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.SecureRandom
 
 /**
  * Activity that hosts a WebView for OAuth / OIDC authentication.
@@ -24,6 +25,9 @@ class OAuthWebViewActivity : Activity() {
 
     private lateinit var config: OAuthConfig
 
+    /** Cryptographically random OAuth state nonce — validated on redirect to prevent CSRF. */
+    private var expectedOAuthState: String? = null
+
     /** Job for the in-flight OAuth token exchange, cancelled on destroy. */
     private var exchangeJob: Job? = null
 
@@ -33,6 +37,9 @@ class OAuthWebViewActivity : Activity() {
         config = intent.getSerializableExtra("oauth_config") as OAuthConfig
             ?: throw IllegalArgumentException("OAuthConfig not provided")
 
+        // Generate a random state nonce for CSRF protection.
+        expectedOAuthState = SecureRandom().nextLong().toString(36)
+
         val webView = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -40,6 +47,13 @@ class OAuthWebViewActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
                     if (url.startsWith(config.redirectUri)) {
+                        // Validate the state parameter to prevent CSRF.
+                        val uri = android.net.Uri.parse(url)
+                        val state = uri.getQueryParameter("state")
+                        if (state != expectedOAuthState) {
+                            setResultAndFinish(Activity.RESULT_CANCELED, "OAuth state mismatch — possible CSRF attempt.")
+                            return true
+                        }
                         val code = extractAuthCode(url, config.redirectUri)
                         if (code.isNotBlank()) {
                             // Track the Job so it can be cancelled if the Activity is destroyed.
@@ -101,7 +115,8 @@ class OAuthWebViewActivity : Activity() {
         if (config.scopes.isNotEmpty()) {
             params.add("scope=${config.scopes.joinToString(" ")}")
         }
-        params.add("state=conduit_oauth_${System.currentTimeMillis()}")
+        // Use the stored random state nonce for CSRF protection.
+        params.add("state=${expectedOAuthState ?: SecureRandom().nextLong().toString(36)}")
         return config.authorizationUrl + if (config.authorizationUrl.contains("?")) "&" else "?" + params.joinToString("&")
     }
 

@@ -14,6 +14,7 @@ import io.github.hasid111.conduit.data.local.SecureCredentialStore
 import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.HermesGatewayClient
 import io.github.hasid111.conduit.data.repository.ConduitRepository
+import io.github.hasid111.conduit.security.RootDetector
 import com.google.firebase.FirebaseApp
 
 class ConduitApplication : Application() {
@@ -25,6 +26,7 @@ class ConduitApplication : Application() {
         super.onCreate()
         FirebaseApp.initializeApp(this)
         verifyAppSignatureOrExit()
+        checkRootedOrExit()
         CrashLogStore.install(this)
         createNotificationChannels()
 
@@ -118,6 +120,21 @@ class ConduitApplication : Application() {
                 "App signature verification failed. Expected fingerprint $expected " +
                     "but found $actualFingerprints. The APK may be tampered or re-signed."
             )
+        }
+    }
+
+    /**
+     * Refuses to run on a rooted/tampered device in release builds.
+     * Debug builds log a warning instead of blocking (developers often root).
+     */
+    private fun checkRootedOrExit() {
+        if (RootDetector.isRooted(this)) {
+            val msg = "Device appears to be rooted or tampered. Conduit may not be safe to run."
+            if (BuildConfig.DEBUG) {
+                android.util.Log.w("Conduit", msg)
+            } else {
+                throw SecurityException(msg)
+            }
         }
     }
 }
