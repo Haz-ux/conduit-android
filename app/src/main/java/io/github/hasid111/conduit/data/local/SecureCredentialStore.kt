@@ -46,6 +46,11 @@ data class SavedHostProfile(
     val encryptedToken: String? = null,
     val encryptedPassword: String? = null,
     val customHeaders: Map<String, String> = emptyMap(),
+    val oauthClientId: String? = null,
+    val oauthAuthorizationUrl: String? = null,
+    val oauthTokenUrl: String? = null,
+    val oauthRedirectUri: String? = null,
+    val oauthScopes: String? = null,
 )
 
 @Serializable
@@ -148,21 +153,13 @@ class SecureCredentialStore(private val context: Context) {
             if (encToken == null) prefs.remove(KEY_ENC_TOKEN) else prefs[KEY_ENC_TOKEN] = encToken
             if (encPass == null) prefs.remove(KEY_ENC_PASSWORD) else prefs[KEY_ENC_PASSWORD] = encPass
 
-            // OAuth config (stored as plain text — not secrets)
-            config.oauthConfig?.let { oauth ->
-                prefs[KEY_OAUTH_CLIENT_ID] = oauth.clientId
-                prefs[KEY_OAUTH_AUTHORIZATION_URL] = oauth.authorizationUrl
-                prefs[KEY_OAUTH_TOKEN_URL] = oauth.tokenUrl
-                prefs[KEY_OAUTH_REDIRECT_URI] = oauth.redirectUri
-                prefs[KEY_OAUTH_SCOPES] = oauth.scopes.joinToString(" ")
-            }
-
             val existing = decodeSavedHosts(prefs[KEY_SAVED_HOSTS]).toMutableList()
             val idx = existing.indexOfFirst { it.baseUrl.equals(config.baseUrl, ignoreCase = true) }
             val resolvedLabel = label?.takeIf { it.isNotBlank() }
                 ?: existing.getOrNull(idx)?.label
                 ?: config.baseUrl.removePrefix("https://").removePrefix("http://").substringBefore('/')
             val resolvedHeaders = customHeaders.ifEmpty { existing.getOrNull(idx)?.customHeaders ?: emptyMap() }
+            val oauth = config.oauthConfig
             val entry = SavedHostProfile(
                 id = existing.getOrNull(idx)?.id ?: UUID.randomUUID().toString(),
                 label = resolvedLabel,
@@ -172,6 +169,11 @@ class SecureCredentialStore(private val context: Context) {
                 encryptedToken = encToken,
                 encryptedPassword = encPass,
                 customHeaders = resolvedHeaders,
+                oauthClientId = oauth?.clientId,
+                oauthAuthorizationUrl = oauth?.authorizationUrl,
+                oauthTokenUrl = oauth?.tokenUrl,
+                oauthRedirectUri = oauth?.redirectUri,
+                oauthScopes = if (oauth?.scopes?.isNotEmpty() == true) oauth.scopes.joinToString(" ") else null,
             )
             if (idx >= 0) existing[idx] = entry else existing.add(0, entry)
             prefs[KEY_SAVED_HOSTS] = ConduitJson.encodeToString(ListSerializer(SavedHostProfile.serializer()), existing)
@@ -207,12 +209,24 @@ class SecureCredentialStore(private val context: Context) {
     }
 
     suspend fun loadSavedHostConfig(host: SavedHostProfile): Pair<HermesConnectionConfig, Map<String, String>> {
+        val oauthConfig = if (host.oauthAuthorizationUrl?.isNotBlank() == true && host.oauthClientId?.isNotBlank() == true && host.oauthTokenUrl?.isNotBlank() == true && host.oauthRedirectUri?.isNotBlank() == true) {
+            OAuthConfig(
+                authorizationUrl = host.oauthAuthorizationUrl ?: "",
+                tokenUrl = host.oauthTokenUrl ?: "",
+                clientId = host.oauthClientId ?: "",
+                redirectUri = host.oauthRedirectUri ?: "",
+                scopes = (host.oauthScopes ?: "").split(" ").filter { it.isNotEmpty() },
+            )
+        } else {
+            null
+        }
         val cfg = HermesConnectionConfig(
             baseUrl = host.baseUrl,
             authMode = HermesAuthMode.fromWire(host.authModeWire),
             token = host.encryptedToken?.let { decrypt(it) },
             username = host.username,
             password = host.encryptedPassword?.let { decrypt(it) },
+            oauthConfig = oauthConfig,
         )
         return cfg to host.customHeaders
     }
@@ -260,21 +274,26 @@ class SecureCredentialStore(private val context: Context) {
         val prefs = dataStore.data.first()
         val hostUrl = prefs[KEY_HOST_URL] ?: return null
         val mode = HermesAuthMode.fromWire(prefs[KEY_AUTH_MODE])
+        val host = decodeSavedHosts(prefs[KEY_SAVED_HOSTS])
+            .firstOrNull { it.baseUrl.equals(hostUrl, ignoreCase = true) }
+        val oauthConfig = if (host != null && host.oauthAuthorizationUrl?.isNotBlank() == true && host.oauthClientId?.isNotBlank() == true && host.oauthTokenUrl?.isNotBlank() == true && host.oauthRedirectUri?.isNotBlank() == true) {
+            OAuthConfig(
+                authorizationUrl = host.oauthAuthorizationUrl ?: "",
+                tokenUrl = host.oauthTokenUrl ?: "",
+                clientId = host.oauthClientId ?: "",
+                redirectUri = host.oauthRedirectUri ?: "",
+                scopes = (host.oauthScopes ?: "").split(" ").filter { it.isNotEmpty() },
+            )
+        } else {
+            null
+        }
         return HermesConnectionConfig(
             baseUrl = hostUrl,
             authMode = mode,
             token = prefs[KEY_ENC_TOKEN]?.let { decrypt(it) },
             username = prefs[KEY_USERNAME],
             password = prefs[KEY_ENC_PASSWORD]?.let { decrypt(it) },
-            oauthConfig = prefs[KEY_OAUTH_AUTHORIZATION_URL]?.let {
-                OAuthConfig(
-                    authorizationUrl = it,
-                    tokenUrl = prefs[KEY_OAUTH_TOKEN_URL] ?: "",
-                    clientId = prefs[KEY_OAUTH_CLIENT_ID] ?: "",
-                    redirectUri = prefs[KEY_OAUTH_REDIRECT_URI] ?: "",
-                    scopes = (prefs[KEY_OAUTH_SCOPES] ?: "").split(" ").filter { it.isNotEmpty() },
-                )
-            },
+            oauthConfig = oauthConfig,
         )
     }
 

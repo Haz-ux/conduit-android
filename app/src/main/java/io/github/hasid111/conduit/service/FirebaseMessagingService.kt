@@ -10,10 +10,16 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import io.github.hasid111.conduit.data.local.SecureCredentialStore
+import io.github.hasid111.conduit.data.network.HermesUrlNormalizer
 import io.github.hasid111.conduit.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.IOException
 
 /**
  * Firebase Cloud Messaging service for Hermes Conduit Android.
@@ -34,20 +40,51 @@ class ConduitFirebaseMessagingService : FirebaseMessagingService() {
         const val CHANNEL_APPROVALS = "conduit_needs_you"
         const val CHANNEL_REPLIES = "conduit_replies_v2"
         const val DEVICE_REGISTER_PATH = "/api/plugins/conduit_push/device/register"
+        const val MAX_REGISTER_RETRIES = 2
     }
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         // Store the FCM token in DataStore on a background coroutine so we don't
-        // block the FCM callback thread. The main app will POST it to Hermes
-        // after connecting.
+        // block the FCM callback thread.
         GlobalScope.launch(Dispatchers.IO) {
             try {
                 SecureCredentialStore(applicationContext).saveFcmToken(token)
+                // Immediately register with Hermes if we have a known base URL.
+                registerFcmToken(applicationContext, token)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
         }
+    }
+
+    private suspend fun registerFcmToken(context: Context, token: String) {
+        val store = SecureCredentialStore(context)
+        val prefs = store.preferences.first()
+        val baseUrl = prefs.hostUrl ?: return
+        val normalized = HermesUrlNormalizer.normalizeBaseUrl(baseUrl)
+
+        var lastError: Exception? = null
+        for (attempt in 1..MAX_REGISTER_RETRIES) {
+            try {
+                val json = buildJsonObject {
+                    put("fcm_token", token)
+                    put("platform", "android")
+                    put("package_name", "io.github.hasid111.conduit")
+                }
+                val authClient = io.github.hasid111.conduit.data.network.HermesAuthClient()
+                authClient.postJson(normalized, DEVICE_REGISTER_PATH, json.toString())
+                return // Success
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < MAX_REGISTER_RETRIES) {
+                    withContext(Dispatchers.IO) {
+                        Thread.sleep(1000L * attempt)
+                    }
+                }
+            }
+        }
+        lastError?.printStackTrace()
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -94,10 +131,11 @@ class ConduitFirebaseMessagingService : FirebaseMessagingService() {
         clickAction?.let { intent.action = it }
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        // Use a distinct request code so pending intents don't collide.
+        // Use a monotonically increasing request code so PendingIntents don't collide.
+        val requestCode = NotificationRequestCode.next()
         val pendingIntent = android.app.PendingIntent.getActivity(
             context,
-            (title + body).hashCode(),
+            requestCode,
             intent,
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
         )
@@ -110,6 +148,15 @@ class ConduitFirebaseMessagingService : FirebaseMessagingService() {
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
 
-        NotificationManagerCompat.from(context).notify(Math.abs((title + body).hashCode()), builder.build())
+        NotificationManagerCompat.from(context).notify(requestCode, builder.build())
+    }
+
+    /** Monotonically increasing request code to avoid PendingIntent collisions. */
+    private object NotificationRequestCode {
+        private var counter = 0
+        fun next(): Int {
+            counter++
+            return counter
+        }
     }
 }
