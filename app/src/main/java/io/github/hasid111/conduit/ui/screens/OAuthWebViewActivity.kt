@@ -158,26 +158,4 @@ class OAuthWebViewActivity : Activity() {
         setResult(resultCode, resultIntent)
         finish()
     }
-
-    internal fun buildAuthorizationUrl(config: OAuthConfig): String {
-        val params = mutableListOf<String>()
-        params.add("response_type=code")
-        params.add("client_id=${java.net.URLEncoder.encode(config.clientId, "UTF-8")}")
-        params.add("redirect_uri=${java.net.URLEncoder.encode(config.redirectUri, "UTF-8")}")
-        if (config.scopes.isNotEmpty()) {
-            params.add("scope=${config.scopes.joinToString(" ")}")
-        }
-        // Use the stored random state nonce for CSRF protection.
-        params.add("state=${expectedOAuthState ?: SecureRandom().nextLong().toString(36)}")
-        return config.authorizationUrl + if (config.authorizationUrl.contains("?")) "&" else "?" + params.joinToString("&")
-    }
-
-    internal fun extractAuthCode(url: String, redirectUri: String): String {
-        try {
-            val uri = android.net.Uri.parse(url)
-            return uri.getQueryParameter("code") ?: ""
-        } catch (e: Exception) {
-            return ""
-        }
-    }
 }
