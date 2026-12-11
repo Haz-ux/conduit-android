@@ -231,6 +231,7 @@ class ConduitRepository(
         authClient.setCustomHeaders(customHeaders)
         credentialStore.saveConnection(config, label = label, customHeaders = customHeaders)
         gatewayClient.connect(config)
+        registerFcmTokenIfStored()
     }
 
     suspend fun switchToSavedHost(host: SavedHostProfile) {
@@ -250,6 +251,7 @@ class ConduitRepository(
         activeBaseUrl = saved.baseUrl
         authClient.setCustomHeaders(headers)
         gatewayClient.connect(saved)
+        registerFcmTokenIfStored()
         return true
     }
 
@@ -1665,6 +1667,20 @@ class ConduitRepository(
     private fun registerSessionMapping(storedId: String, liveId: String) {
         storedToLiveId.put(storedId, liveId)
         liveToStoredId.put(liveId, storedId)
+    }
+
+    private suspend fun registerFcmTokenIfStored() {
+        val fcmToken = credentialStore.preferences.first { it.fcmToken != null }.fcmToken ?: return
+        try {
+            val json = buildJsonObject {
+                put("fcm_token", fcmToken)
+                put("platform", "android")
+                put("package_name", "io.github.hasid111.conduit")
+            }
+            authClient.postJson(activeBaseUrl ?: return, "/api/plugins/conduit_push/device/register", json.toString())
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 
     private fun resolveStoredId(liveOrStoredId: String): String =

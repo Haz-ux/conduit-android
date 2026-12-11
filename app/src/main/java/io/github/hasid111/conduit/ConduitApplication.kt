@@ -14,6 +14,7 @@ import io.github.hasid111.conduit.data.local.SecureCredentialStore
 import io.github.hasid111.conduit.data.network.HermesAuthClient
 import io.github.hasid111.conduit.data.network.HermesGatewayClient
 import io.github.hasid111.conduit.data.repository.ConduitRepository
+import com.google.firebase.FirebaseApp
 
 class ConduitApplication : Application() {
 
@@ -22,6 +23,7 @@ class ConduitApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        FirebaseApp.initializeApp(this)
         verifyAppSignatureOrExit()
         CrashLogStore.install(this)
         createNotificationChannels()

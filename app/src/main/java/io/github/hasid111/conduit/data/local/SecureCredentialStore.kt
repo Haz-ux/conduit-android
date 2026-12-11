@@ -66,6 +66,7 @@ data class ConduitPreferences(
     val hostUrl: String? = null,
     val authMode: HermesAuthMode = HermesAuthMode.Open,
     val username: String? = null,
+    val fcmToken: String? = null,
     val backgroundListenerEnabled: Boolean = false,
     val notifyInboxDeliveries: Boolean = true,
     val appLockEnabled: Boolean = false,
@@ -96,6 +97,7 @@ class SecureCredentialStore(private val context: Context) {
             hostUrl = prefs[KEY_HOST_URL],
             authMode = HermesAuthMode.fromWire(prefs[KEY_AUTH_MODE]),
             username = prefs[KEY_USERNAME],
+            fcmToken = prefs[KEY_FCM_TOKEN],
             backgroundListenerEnabled = prefs[KEY_BG_LISTENER] ?: false,
             notifyInboxDeliveries = prefs[KEY_NOTIFY_INBOX] ?: true,
             appLockEnabled = prefs[KEY_APP_LOCK] ?: false,
@@ -151,6 +153,12 @@ class SecureCredentialStore(private val context: Context) {
             )
             if (idx >= 0) existing[idx] = entry else existing.add(0, entry)
             prefs[KEY_SAVED_HOSTS] = ConduitJson.encodeToString(ListSerializer(SavedHostProfile.serializer()), existing)
+        }
+    }
+
+    suspend fun saveFcmToken(token: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_FCM_TOKEN] = token
         }
     }
 
@@ -379,5 +387,6 @@ class SecureCredentialStore(private val context: Context) {
         private val KEY_PROMPT_VAULT = stringPreferencesKey("prompt_vault_json")
         private val KEY_PROJECT_FOLDERS = stringPreferencesKey("project_folders_json")
         private val KEY_SESSION_PROJECTS = stringPreferencesKey("session_projects_json")
+        private val KEY_FCM_TOKEN = stringPreferencesKey("fcm_token")
     }
 }
