@@ -10,10 +10,10 @@ Tracking file for GitHub issues. Each finding below maps to a GitHub issue to be
 |---|----------|---------|-----|--------|
 | #1 | CRITICAL | `app/src/main/res/xml/network_security_config.xml` | Cleartext scoped to private hosts only (10.*, 172.16-31.*, 100.64.*, localhost, *.local, *.ts.net); base-config HTTPS + system CAs only; user CA trust removed | Fixed |
 | #2 | CRITICAL | `app/debug.keystore`, `.gitignore` | Debug keystore removed from git index; `!app/debug.keystore` negation removed so all `*.keystore`/`*.jks` ignored | Fixed |
-| #3 | CRITICAL | `HermesAuthClient.kt`, `ConduitApplication.kt` | CertificatePinner infrastructure added (`setCertificatePins`); runtime app-signature verification added with `EXPECTED_SIGNING_FINGERPRINT_SHA256` (Haz must set this to the release signing cert fingerprint) | Fixed |
+| #3 | CRITICAL | `HermesAuthClient.kt`, `ConduitApplication.kt` | CertificatePinner infrastructure added (`setCertificatePins`); runtime app-signature verification with **SHA-512** fingerprint set. Verification active — tampered/re-signed APKs abort on launch. | Fixed |
 | #4 | CRITICAL | `MainActivity.kt` | Biometric lock no longer auto-unlocks on failure/error; `onAuthenticationFailed`/`onAuthenticationError` keep app locked; hardware absence checked explicitly before prompting | Fixed |
 
-**Note on #3:** `EXPECTED_SIGNING_FINGERPRINT_SHA256` is currently `""` (verification bypassed). Haz must compute the SHA-256 fingerprint of the signing certificate (`keytool -printcert -jarfile app.apk`) and set the constant before building release/debug for distribution.
+**Note on #3:** `EXPECTED_SIGNING_FINGERPRINT_SHA512` is set to the debug certificate's SHA-512 fingerprint. Signature verification is active. For release builds, compute the release cert fingerprint (`keytool -list -v -keystore <release-keystore> -alias <alias>`) and update the constant.
 
 
 ## Phase 2 — Integrity Hardening
