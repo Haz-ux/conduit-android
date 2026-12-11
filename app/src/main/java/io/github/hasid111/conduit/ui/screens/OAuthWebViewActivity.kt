@@ -73,7 +73,7 @@ class OAuthWebViewActivity : Activity() {
                 }
             }
 
-            loadUrl(buildAuthorizationUrl(config))
+            loadUrl(buildAuthorizationUrl(config, expectedOAuthState ?: SecureRandom().nextLong().toString(36)))
         }
 
         setContentView(webView)
@@ -82,6 +82,58 @@ class OAuthWebViewActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         exchangeJob?.cancel()
+    }
+
+    companion object {
+        /**
+         * Builds the OAuth authorization URL with all required parameters and a CSRF-protecting state nonce.
+         *
+         * @param config OAuth configuration
+         * @param state Cryptographically random state nonce for CSRF protection
+         */
+        internal fun buildAuthorizationUrl(config: OAuthConfig, state: String): String {
+            val params = mutableListOf<String>()
+            params.add("response_type=code")
+            params.add("client_id=${java.net.URLEncoder.encode(config.clientId, "UTF-8")}")
+            params.add("redirect_uri=${java.net.URLEncoder.encode(config.redirectUri, "UTF-8")}")
+            if (config.scopes.isNotEmpty()) {
+                params.add("scope=${config.scopes.joinToString(" ")}")
+            }
+            params.add("state=$state")
+            val queryString = params.joinToString("&")
+            val separator = if (config.authorizationUrl.contains("?")) "&" else "?"
+            return config.authorizationUrl + separator + queryString
+        }
+
+        /**
+         * Extracts the authorization code from an OAuth redirect URI.
+         * Returns empty string if no code parameter is present or the URL is malformed.
+         */
+        internal fun extractAuthCode(url: String, redirectUri: String): String {
+            try {
+                // Validate that the URL starts with the expected redirect URI
+                // — prevents code exfiltration via open redirects on other domains.
+                if (!url.startsWith(redirectUri)) return ""
+
+                // Manual query parsing — avoids android.net.Uri dependency so this
+                // is testable on a plain JVM without Robolectric.
+                val queryStart = url.indexOf('?')
+                if (queryStart < 0) return ""
+                val query = url.substring(queryStart + 1)
+                val fragmentStart = query.indexOf('#')
+                val cleanQuery = if (fragmentStart >= 0) query.substring(0, fragmentStart) else query
+                for (param in cleanQuery.split("&")) {
+                    val eqIdx = param.indexOf('=')
+                    val name = if (eqIdx >= 0) param.substring(0, eqIdx) else param
+                    if (name == "code") {
+                        return if (eqIdx >= 0) java.net.URLDecoder.decode(param.substring(eqIdx + 1), "UTF-8") else ""
+                    }
+                }
+                return ""
+            } catch (e: Exception) {
+                return ""
+            }
+        }
     }
 
     private suspend fun exchangeCode(code: String) = withContext(Dispatchers.IO) {
@@ -107,7 +159,7 @@ class OAuthWebViewActivity : Activity() {
         finish()
     }
 
-    private fun buildAuthorizationUrl(config: OAuthConfig): String {
+    internal fun buildAuthorizationUrl(config: OAuthConfig): String {
         val params = mutableListOf<String>()
         params.add("response_type=code")
         params.add("client_id=${java.net.URLEncoder.encode(config.clientId, "UTF-8")}")
@@ -120,7 +172,7 @@ class OAuthWebViewActivity : Activity() {
         return config.authorizationUrl + if (config.authorizationUrl.contains("?")) "&" else "?" + params.joinToString("&")
     }
 
-    private fun extractAuthCode(url: String, redirectUri: String): String {
+    internal fun extractAuthCode(url: String, redirectUri: String): String {
         try {
             val uri = android.net.Uri.parse(url)
             return uri.getQueryParameter("code") ?: ""

@@ -26,16 +26,16 @@ object RootDetector {
             || checkDebuggable(context)
     }
 
-    private fun checkBuildTags(): Boolean {
+    internal fun checkBuildTags(): Boolean {
         return "test-keys".equals(android.os.Build.TAGS, ignoreCase = true)
     }
 
-    private fun checkDebuggable(context: Context): Boolean {
+    internal fun checkDebuggable(context: Context): Boolean {
         return context.applicationInfo.flags and
             android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
     }
 
-    private fun checkRootManagementApps(context: Context): Boolean {
+    internal fun checkRootManagementApps(context: Context): Boolean {
         val packageManager = context.packageManager
         val rootAppPackages = listOf(
             "com.noshufou.android.su",
@@ -56,7 +56,7 @@ object RootDetector {
         }
     }
 
-    private fun checkRootBinaries(): Boolean {
+    internal fun checkRootBinaries(): Boolean {
         val rootBinaryPaths = listOf(
             "/system/bin/su",
             "/system/xbin/su",
@@ -68,7 +68,7 @@ object RootDetector {
         return rootBinaryPaths.any { File(it).exists() }
     }
 
-    private fun checkRootFiles(): Boolean {
+    internal fun checkRootFiles(): Boolean {
         val rootFiles = listOf(
             "/system/app/Superuser.apk",
             "/system/xbin/daemonsu",
